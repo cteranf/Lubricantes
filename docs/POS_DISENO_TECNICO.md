@@ -74,6 +74,12 @@ Para comprador ocasional, la venta usa `user_id = NULL` y `pos_buyer_snapshot` v
 - La migración `2026_11_28_080000_create_pos_sale_drafts.php` agrega borradores versionados y SKU histórico de línea. Su rollback deliberadamente se detiene si existen borradores/ventas POS o SKU snapshots que dependan del módulo; archiva esos registros antes de revertir.
 - `DenyPosOrderMutation` rechaza mutaciones administrativas genéricas a pedidos POS; los refunds se rechazan en el servicio financiero. Las rutas públicas de cliente no dan acceso a órdenes POS sin propietario web.
 
+## Navegación de la interfaz POS
+
+La venta y la administración de cajas usan `AdminLayout` para mantener una navegación lateral coherente. El enlace **Vender** aparece únicamente cuando el usuario tiene `can_access_pos`, derivado de su asignación POS activa; **Cajas y cajeros** aparece únicamente para administradores. Ser administrador no habilita el enlace de venta ni concede una asignación de cajero.
+
+La pantalla de cajas crea registros desde un modal y muestra errores de validación junto a sus campos. Desactivar cajas y revocar asignaciones requieren confirmación. En la pantalla de venta, la navegación advierte si hay cambios de venta no guardados; cerrar la caja permanece como acción separada del cobro. La revisión QA visual de esta navegación debe registrarse por viewport cuando se realice.
+
 ## Pruebas y estado comprobado
 
 Cobertura de esta entrega:

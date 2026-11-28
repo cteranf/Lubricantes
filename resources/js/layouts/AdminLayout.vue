@@ -11,7 +11,7 @@
             @keydown="handleSidebarKeydown"
         >
             <div class="flex h-16 items-center justify-between border-b border-slate-800" :class="isSidebarCollapsed ? 'px-2' : 'px-5'">
-                <router-link :to="isTreasury ? '/treasury/payments' : isBilling ? '/admin/billing' : '/admin/dashboard'" class="rounded text-xl font-black focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-blue-400" :aria-label="isSidebarCollapsed ? (isTreasury ? 'LubriStore Tesorería' : isBilling ? 'LubriStore Facturación' : 'LubriStore Admin') : undefined" @click="closeMobileMenu"><span v-if="!isSidebarCollapsed">Lubri<span class="text-blue-400">Store</span> {{ isTreasury ? 'Tesorería' : isBilling ? 'Facturación' : 'Admin' }}</span><span v-else class="text-sm text-blue-400" aria-hidden="true">LS</span></router-link>
+                <router-link :to="homeNavigation.to" class="rounded text-xl font-black focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-blue-400" :aria-label="isSidebarCollapsed ? homeNavigation.label : undefined" @click="closeMobileMenu"><span v-if="!isSidebarCollapsed">Lubri<span class="text-blue-400">Store</span> {{ homeNavigation.brand }}</span><span v-else class="text-sm text-blue-400" aria-hidden="true">LS</span></router-link>
                 <button ref="closeButton" type="button" class="flex h-11 w-11 items-center justify-center rounded-lg text-slate-300 hover:bg-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-400 lg:hidden" aria-label="Cerrar menú administrativo" @click="closeMobileMenu"><i class="pi pi-times" aria-hidden="true"></i></button>
                 <button v-if="!isMobileViewport" type="button" class="collapse-toggle flex h-10 w-10 items-center justify-center rounded-lg text-slate-300 hover:bg-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-400" :aria-label="isCollapsed ? 'Expandir menú' : 'Contraer menú'" aria-controls="admin-navigation" :aria-expanded="!isSidebarCollapsed" @click="toggleCollapsed"><i :class="isCollapsed ? 'pi pi-angle-right' : 'pi pi-angle-left'" aria-hidden="true"></i></button>
             </div>
@@ -21,6 +21,13 @@
                     <i :class="[item.icon, { 'mr-0': isSidebarCollapsed }]" class="mr-3 w-5 shrink-0 text-center" aria-hidden="true"></i><span :class="{ 'sr-only': isSidebarCollapsed }">{{ item.label }}</span>
                     <span v-if="!isTreasury && item.to === '/admin/contact-inquiries' && pendingCount > 0" class="ml-auto flex min-h-6 min-w-6 items-center justify-center rounded-full bg-red-600 px-1.5 text-xs font-black text-white" :aria-label="`${pendingCount} consultas pendientes o en atención`">{{ pendingCount > 99 ? '99+' : pendingCount }}</span>
                 </router-link>
+
+                <section v-if="visiblePosNavigation.length" class="mt-4 border-t border-slate-800 pt-3" aria-label="Punto de venta">
+                    <p v-if="!isSidebarCollapsed" class="px-3 pb-2 text-xs font-bold uppercase tracking-wide text-slate-500">Punto de venta</p>
+                    <router-link v-for="item in visiblePosNavigation" :key="item.to" :to="item.to" active-class="bg-slate-800 text-blue-300 border-blue-400" class="admin-nav-link mb-1 flex min-h-10 items-center rounded-lg border-l-2 border-transparent px-3 py-2 text-sm font-semibold text-slate-300 transition hover:bg-slate-800 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-400" :class="{ 'justify-center px-2': isSidebarCollapsed }" :data-label="item.label" :aria-label="item.label" :aria-current="isRouteActive(item.to) ? 'page' : undefined" @click="closeMobileMenu">
+                        <i :class="[item.icon, { 'mr-0': isSidebarCollapsed }]" class="mr-3 w-5 shrink-0 text-center" aria-hidden="true"></i><span :class="{ 'sr-only': isSidebarCollapsed }">{{ item.label }}</span>
+                    </router-link>
+                </section>
 
                 <section v-for="group in visibleAdminGroups" :key="group.id" class="mb-1">
                     <button
@@ -113,7 +120,6 @@ const dashboardNavigation = [
 const adminNavigationGroups = [
     { id: 'sales', label: 'Ventas', icon: 'pi pi-shopping-cart', children: [
         { label: 'Pedidos', to: '/admin/orders', icon: 'pi pi-shopping-cart' },
-        { label: 'Cajas POS', to: '/admin/pos/registers', icon: 'pi pi-wallet' },
         { label: 'Facturación', to: '/admin/billing', icon: 'pi pi-file' },
         { label: 'Consultas', to: '/admin/contact-inquiries', icon: 'pi pi-inbox' },
     ] },
@@ -161,8 +167,20 @@ const profileNavigation = { label: 'Mi perfil', to: '/profile', icon: 'pi pi-use
 const isAdmin = computed(() => authStore.isAdmin);
 const isTreasury = computed(() => authStore.isTreasury);
 const isBilling = computed(() => authStore.isBilling);
+const canAccessPos = computed(() => Boolean(authStore.user?.can_access_pos));
 const isSidebarCollapsed = computed(() => isCollapsed.value && !isMobileViewport.value);
+const homeNavigation = computed(() => {
+    if (isTreasury.value) return { to: '/treasury/payments', label: 'LubriStore Tesorería', brand: 'Tesorería' };
+    if (isBilling.value) return { to: '/admin/billing', label: 'LubriStore Facturación', brand: 'Facturación' };
+    if (isAdmin.value) return { to: '/admin/dashboard', label: 'LubriStore Admin', brand: 'Admin' };
+
+    return { to: '/pos', label: 'LubriStore Punto de venta', brand: 'Punto de venta' };
+});
 const directNavigation = computed(() => isTreasury.value ? treasuryNavigation : isBilling.value ? billingNavigation : isAdmin.value ? dashboardNavigation : []);
+const visiblePosNavigation = computed(() => [
+    ...(canAccessPos.value ? [{ label: 'Vender', to: '/pos', icon: 'pi pi-shopping-cart' }] : []),
+    ...(isAdmin.value ? [{ label: 'Cajas y cajeros', to: '/admin/pos/registers', icon: 'pi pi-wallet' }] : []),
+]);
 const visibleAdminGroups = computed(() => !isAdmin.value ? [] : adminNavigationGroups
     .map(group => ({ ...group, children: group.children.filter(item => item.to.startsWith('/admin/')) }))
     .filter(group => group.children.length > 0));
