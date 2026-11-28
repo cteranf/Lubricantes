@@ -5,6 +5,7 @@ namespace App\Http;
 use App\Http\Middleware\AuditRequestContext;
 use App\Http\Middleware\Authenticate;
 use App\Http\Middleware\CanAccessBilling;
+use App\Http\Middleware\DenyPosOrderMutation;
 use App\Http\Middleware\EncryptCookies;
 use App\Http\Middleware\EnsureMockPaymentEnabled;
 use App\Http\Middleware\EnsureUserIsActive;
@@ -99,5 +100,6 @@ class Kernel extends HttpKernel
         'active_user' => EnsureUserIsActive::class,
         'payment.mock' => EnsureMockPaymentEnabled::class,
         'pos_cashier' => HasPosCashierAssignment::class,
+        'deny_pos_order_mutation' => DenyPosOrderMutation::class,
     ];
 }

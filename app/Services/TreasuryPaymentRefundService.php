@@ -175,6 +175,9 @@ class TreasuryPaymentRefundService
     {
         $state = $this->lockFinancialState($orderId, $actorId);
         $this->afterFinancialStateLocked($state);
+        if ($state['order']->sales_channel === 'pos') {
+            $this->conflict();
+        }
         $inventoryEvidence = $this->lockAndValidateCompensatedInventory($state['order']);
 
         if ($state['order']->payment_status === 'refund_pending') {

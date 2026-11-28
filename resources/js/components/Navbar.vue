@@ -133,6 +133,7 @@ const accountMenuItems = computed(() => [
     { label: 'Mi perfil', icon: 'pi pi-user', to: '/profile' },
     { label: 'Mis pedidos', icon: 'pi pi-receipt', to: '/orders', activeScope: 'subtree' },
     ...(authStore.isAdmin ? [{ label: 'Panel administrativo', icon: 'pi pi-cog', to: '/admin/dashboard', activeScope: 'admin' }] : []),
+    ...(authStore.user?.can_access_pos ? [{ label: 'Punto de venta', icon: 'pi pi-shopping-cart', to: '/pos' }] : []),
     ...(authStore.isTreasury ? [{ label: 'Panel de tesorería', icon: 'pi pi-wallet', to: { name: 'treasury-payments' }, activeScope: 'treasury' }] : []),
     { separator: true },
     { label: 'Cerrar sesión', icon: 'pi pi-sign-out', command: logout, disabled: isLoggingOut.value, class: 'account-menu-logout' },

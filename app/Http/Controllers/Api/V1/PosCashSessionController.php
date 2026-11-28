@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\V1;
 use App\Http\Controllers\Controller;
 use App\Models\PosCashSession;
 use App\Models\PosRegister;
+use App\Services\MoneyService;
 use App\Services\PosCashSessionService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -12,7 +13,7 @@ use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 
 class PosCashSessionController extends Controller
 {
-    public function __construct(private PosCashSessionService $sessions) {}
+    public function __construct(private PosCashSessionService $sessions, private MoneyService $money) {}
 
     public function registers(Request $request)
     {
@@ -80,6 +81,10 @@ class PosCashSessionController extends Controller
     {
         $session->loadMissing(['register.warehouse.branch', 'cashier', 'closedBy']);
 
+        $currentExpected = $session->status === PosCashSession::OPEN
+            ? $this->money->fromMinor($this->money->toMinor((string) DB::table('pos_cash_movements')->where('session_id', $session->id)->sum('net_amount')))
+            : ($session->expected_cash === null ? null : (string) $session->expected_cash);
+
         return [
             'id' => $session->id, 'status' => $session->status,
             'cashier' => ['id' => $session->cashier->id, 'name' => $session->cashier->name],
@@ -90,6 +95,7 @@ class PosCashSessionController extends Controller
             ],
             'opening_cash' => $session->opening_cash, 'opened_at' => $session->opened_at?->toISOString(),
             'closed_at' => $session->closed_at?->toISOString(), 'expected_cash' => $session->expected_cash,
+            'current_expected_cash' => $currentExpected,
             'counted_cash' => $session->counted_cash, 'difference' => $session->difference,
             'closing_reason' => $session->closing_reason,
         ];

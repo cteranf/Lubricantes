@@ -10,9 +10,60 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use LogicException;
 
 class OrderPaymentService
 {
+    /** Records the cash tender for a POS sale inside the caller's sale transaction. */
+    public function recordPosCashSale(Order $candidate, User $cashier, string $cashReceived, string $changeGiven): PaymentTransaction
+    {
+        if (DB::transactionLevel() < 1) {
+            throw new LogicException('El cobro POS debe formar parte de la transacción de confirmación.');
+        }
+
+        $order = Order::query()->whereKey($candidate->id)->lockForUpdate()->firstOrFail();
+        if ($order->sales_channel !== 'pos' || (int) $order->pos_sold_by !== (int) $cashier->id
+            || $order->payment_method !== 'cash' || $order->payment_status !== 'pending') {
+            $this->invalid('El pedido no admite este cobro POS.');
+        }
+
+        $money = app(MoneyService::class);
+        $totalMinor = $money->toMinor((string) $order->total);
+        $receivedMinor = $money->toMinor($cashReceived);
+        $changeMinor = $money->toMinor($changeGiven);
+        if ($totalMinor <= 0 || $receivedMinor < $totalMinor || $changeMinor !== $receivedMinor - $totalMinor) {
+            $this->invalid('El efectivo recibido o el vuelto no coincide con el total de la venta.');
+        }
+
+        $now = now();
+        $transaction = PaymentTransaction::query()->create([
+            'order_id' => $order->id,
+            'gateway' => null,
+            'payment_method' => 'cash',
+            'transaction_type' => PaymentTransaction::PAYMENT,
+            'status' => PaymentTransaction::APPROVED,
+            'amount' => $order->total,
+            'currency' => config('payment.currency', 'PEN'),
+            'idempotency_key' => 'pos-cash-sale-order-'.$order->id,
+            'approved_scope_key' => PaymentTransaction::approvedScopeKeyForOrder((int) $order->id),
+            'collection_method' => 'cash',
+            'collected_by' => $cashier->id,
+            'collected_at' => $now,
+            'confirmed_by' => $cashier->id,
+            'confirmed_at' => $now,
+            'metadata' => [
+                'source' => 'pos_cash_sale',
+                'cash_received' => $money->fromMinor($receivedMinor),
+                'change_given' => $money->fromMinor($changeMinor),
+                'net_amount' => (string) $order->total,
+            ],
+        ]);
+
+        $order->forceFill(['payment_status' => PaymentTransaction::APPROVED, 'paid_at' => $now])->save();
+
+        return $transaction;
+    }
+
     public function confirmCashOnDeliveryCollection(Order $order, User $collector, string $collectionMethod = 'cash', ?string $manualReference = null, $collectedAt = null, ?User $confirmer = null): PaymentTransaction
     {
         return DB::transaction(function () use ($order, $collector, $collectionMethod, $manualReference, $collectedAt, $confirmer) {

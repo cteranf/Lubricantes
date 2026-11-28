@@ -31,8 +31,9 @@
     <h1>Resumen del pedido #{{ $order->id }}</h1>
     <table class="columns">
         <tr><td><strong>Fecha del pedido:</strong> {{ $order->created_at?->timezone(config('app.timezone'))->format('d/m/Y H:i') ?: 'No registrada' }}</td><td><strong>Vendedor:</strong> {{ $seller?->commercial_name ?: ($seller?->legal_name ?: 'No registrado') }}</td></tr>
-        <tr><td><strong>Cliente (cuenta actual):</strong> {{ $customer?->name ?: 'No registrado' }}</td><td><strong>Correo (cuenta actual):</strong> {{ $customer?->email ?: 'No registrado' }}</td></tr>
+        <tr><td><strong>Cliente:</strong> {{ $customer?->name ?: 'No registrado' }}</td><td><strong>Correo:</strong> {{ $customer?->email ?: 'No registrado' }}</td></tr>
         <tr><td><strong>Entrega:</strong> {{ $order->delivery_type === 'pickup' ? 'Recojo en sede' : ($order->delivery_type === 'delivery' ? 'Envío a domicilio' : 'No registrada') }}</td><td><strong>Estado de pago:</strong> {{ $paymentStatusLabel }}</td></tr>
+        @if($posContext)<tr><td><strong>Canal:</strong> POS en mostrador</td><td><strong>Vendedor:</strong> {{ $posContext['cashier'] ?: 'No registrado' }}</td></tr><tr><td><strong>Caja / sesión:</strong> {{ $posContext['register'] ?: 'No registrada' }} / #{{ $posContext['session_id'] ?: '—' }}</td><td><strong>Sede / almacén:</strong> {{ $posContext['branch'] ?: 'No registrada' }} / {{ $posContext['warehouse'] ?: 'No registrado' }}</td></tr>@endif
     </table>
 
     <h2>Productos registrados</h2>
@@ -44,7 +45,7 @@
             <tbody>
                 @foreach($lines as $line)
                     <tr>
-                        <td class="breakable">{{ $line['name'] }}@if($line['name_is_current_fallback'])<div class="muted">Nombre actual del catálogo; el nombre histórico no estaba registrado.</div>@endif</td>
+                        <td class="breakable">{{ $line['name'] }}@if($line['sku'])<div class="muted">SKU: {{ $line['sku'] }}</div>@endif @if($line['name_is_current_fallback'])<div class="muted">Nombre actual del catálogo; el nombre histórico no estaba registrado.</div>@endif</td>
                         <td class="right">{{ $line['quantity'] }}</td>
                         <td class="right">
                             @if((float) $line['line_savings'] > 0)

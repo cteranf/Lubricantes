@@ -113,6 +113,7 @@ const dashboardNavigation = [
 const adminNavigationGroups = [
     { id: 'sales', label: 'Ventas', icon: 'pi pi-shopping-cart', children: [
         { label: 'Pedidos', to: '/admin/orders', icon: 'pi pi-shopping-cart' },
+        { label: 'Cajas POS', to: '/admin/pos/registers', icon: 'pi pi-wallet' },
         { label: 'Facturación', to: '/admin/billing', icon: 'pi pi-file' },
         { label: 'Consultas', to: '/admin/contact-inquiries', icon: 'pi pi-inbox' },
     ] },

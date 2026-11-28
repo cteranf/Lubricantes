@@ -45,4 +45,4 @@ Los informes documentan capacidades y pruebas, no autorizan producción ni demue
 
 ## Punto de venta (POS)
 
-- [Diseño técnico de POS y caja básica](POS_DISENO_TECNICO.md): estado de la base transaccional implementada, límites actuales y plan pendiente para la interfaz de venta y confirmación de cobro.
+- [Diseño técnico de POS y caja básica](POS_DISENO_TECNICO.md): contratos implementados para cajas, asignaciones, interfaz de cajero, borradores y venta en efectivo, con límites y matriz de validación.

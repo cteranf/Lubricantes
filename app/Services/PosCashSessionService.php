@@ -2,6 +2,8 @@
 
 namespace App\Services;
 
+use App\Models\Order;
+use App\Models\PaymentTransaction;
 use App\Models\PosAuditEvent;
 use App\Models\PosCashierAssignment;
 use App\Models\PosCashMovement;
@@ -125,7 +127,16 @@ final class PosCashSessionService
                 throw new UnprocessableEntityHttpException('El motivo de diferencia no puede superar 1000 caracteres.');
             }
 
-            $expectedMinor = $this->money->toMinor((string) DB::table('pos_cash_movements')->where('session_id', $locked->id)->sum('net_amount'));
+            // A non-locking aggregate may keep the repeatable-read snapshot
+            // established before this transaction waited on the register.
+            // Lock the session's movement rows so a sale committed while the
+            // close was waiting is included in the cash count.
+            $movementAmounts = DB::table('pos_cash_movements')
+                ->where('session_id', $locked->id)
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->pluck('net_amount');
+            $expectedMinor = $movementAmounts->sum(fn ($amount): int => $this->money->toMinor((string) $amount));
             $differenceMinor = $countedMinor - $expectedMinor;
             if ($differenceMinor !== 0 && ($reason === null || $reason === '')) {
                 throw new UnprocessableEntityHttpException('Indica el motivo cuando el efectivo contado no coincide con el esperado.');
@@ -181,6 +192,37 @@ final class PosCashSessionService
         $this->assertAssignedCashier($register, $cashier, lock: true);
 
         return $session;
+    }
+
+    /** Record net drawer income after the caller has locked the open session. */
+    public function recordSaleMovement(PosCashSession $session, User $cashier, Order $order, PaymentTransaction $payment, string $cashReceived, string $changeGiven): PosCashMovement
+    {
+        if (DB::transactionLevel() < 1 || $session->status !== PosCashSession::OPEN
+            || (int) $session->cashier_user_id !== (int) $cashier->id
+            || $order->sales_channel !== 'pos' || $order->payment_status !== 'approved'
+            || (int) $payment->order_id !== (int) $order->id || $payment->status !== PaymentTransaction::APPROVED) {
+            throw new \LogicException('El movimiento de venta POS no coincide con una sesión bloqueada y un pago aprobado.');
+        }
+
+        $receivedMinor = $this->money->toMinor($cashReceived);
+        $changeMinor = $this->money->toMinor($changeGiven);
+        $netMinor = $this->money->toMinor((string) $order->total);
+        if ($receivedMinor - $changeMinor !== $netMinor || $netMinor <= 0) {
+            throw new \LogicException('El efectivo neto de caja no coincide con la venta aprobada.');
+        }
+
+        return PosCashMovement::query()->create([
+            'session_id' => $session->id,
+            'actor_user_id' => $cashier->id,
+            'order_id' => $order->id,
+            'payment_transaction_id' => $payment->id,
+            'kind' => 'sale',
+            'cash_received' => $this->money->fromMinor($receivedMinor),
+            'change_given' => $this->money->fromMinor($changeMinor),
+            'net_amount' => $this->money->fromMinor($netMinor),
+            'idempotency_key' => 'pos-sale-order-'.$order->id,
+            'created_at' => now(),
+        ]);
     }
 
     public function assertAssignedCashier(PosRegister $register, User $cashier, bool $lock = false): PosCashierAssignment

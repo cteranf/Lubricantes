@@ -42,7 +42,7 @@ class CommercialOrderPdfService
 
     public function orderSummary(Order $order): string
     {
-        $order->loadMissing('user:id,name,email');
+        $order->loadMissing(['user:id,name,email', 'posSeller:id,name', 'posRegister.warehouse.branch', 'posCashSession:id']);
         $lines = $this->orderSummaryLines($order);
         $seller = BusinessProfile::query()->first();
 
@@ -50,7 +50,14 @@ class CommercialOrderPdfService
             'order' => $order,
             'lines' => $lines,
             'seller' => $seller,
-            'customer' => $order->user,
+            'customer' => $order->user ?: $this->posBuyer($order),
+            'posContext' => $order->sales_channel === 'pos' ? [
+                'cashier' => $order->posSeller?->name,
+                'register' => $order->posRegister?->name,
+                'session_id' => $order->posCashSession?->id,
+                'branch' => $order->posRegister?->warehouse?->branch?->name,
+                'warehouse' => $order->posRegister?->warehouse?->name,
+            ] : null,
             'paymentStatusLabel' => $this->paymentStatusLabel($order->payment_status),
             'notice' => self::NOTICE,
         ]);
@@ -71,6 +78,7 @@ class CommercialOrderPdfService
 
             return [
                 'name' => $item->product_name ?: ($item->product?->name ?: 'Producto no disponible'),
+                'sku' => $item->product_sku_snapshot,
                 'name_is_current_fallback' => blank($item->product_name) && filled($item->product?->name),
                 'quantity' => $quantity,
                 'unit_price' => $item->price,
@@ -189,6 +197,19 @@ class CommercialOrderPdfService
             'refunded' => 'Reembolsado',
             default => 'No registrado',
         };
+    }
+
+    private function posBuyer(Order $order): ?object
+    {
+        $buyer = $order->pos_buyer_snapshot;
+        if (! is_array($buyer)) {
+            return null;
+        }
+
+        return (object) [
+            'name' => $buyer['name'] ?? 'Cliente ocasional',
+            'email' => $buyer['email'] ?? null,
+        ];
     }
 
     private function maskedReference(?string $reference): string

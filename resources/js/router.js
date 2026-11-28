@@ -82,6 +82,8 @@ const routes = [
     { path: '/admin/business-profile', name: 'admin-business-profile', component: () => import('@/views/admin/BusinessProfile.vue'), meta: { requiresAdmin: true } },
     { path: '/admin/electronic-invoicing', name: 'admin-electronic-invoicing', component: () => import('@/views/admin/ElectronicInvoicingSettings.vue'), meta: { requiresAdmin: true } },
     { path: '/admin/treasury/receiving-accounts', name: 'admin-treasury-receiving-accounts', component: () => import('@/views/admin/TreasuryReceivingAccounts.vue'), meta: { requiresAdmin: true } },
+    { path: '/admin/pos/registers', name: 'admin-pos-registers', component: () => import('@/views/admin/PosRegisters.vue'), meta: { requiresAdmin: true } },
+    { path: '/pos', name: 'pos-sales', component: () => import('@/views/PosSales.vue'), meta: { requiresPos: true, noindex: true } },
 ];
 
 const router = createRouter({
@@ -137,6 +139,10 @@ router.beforeEach(async (to, from, next) => {
         } else {
             next();
         }
+    } else if (to.meta.requiresPos) {
+        if (!authStore.isAuthenticated) next({ path: '/login', query: { redirect: to.fullPath } });
+        else if (!authStore.user?.can_access_pos) next('/');
+        else next();
     } else {
         next();
     }

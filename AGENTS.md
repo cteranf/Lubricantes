@@ -49,7 +49,7 @@ El mapa de documentación está en [`docs/README.md`](docs/README.md). Los docum
 
 ## POS
 
-La base transaccional inicial de POS/caja está implementada: cajas asociadas a almacén, asignaciones explícitas de cajero, aperturas/cierres de sesión auditados, movimientos de apertura, canal de pedido y aislamiento por middleware. Su alcance y límites están descritos en [docs/POS_DISENO_TECNICO.md](docs/POS_DISENO_TECNICO.md). Esto no significa que exista la interfaz de venta ni la confirmación de ventas POS: el carrito, borrador de venta, cobro en efectivo, vuelto y descuento de inventario siguen pendientes.
+POS incluye cajas y asignaciones explícitas, sesiones auditadas, interfaz administrativa de cajas, operación de cajero, borradores versionados y venta completa en efectivo. La confirmación recalcula la cotización y registra pedido, pago, caja e inventario atómicamente; la disponibilidad descuenta reservas web y no se ejecuta picking/packing para la entrega inmediata. El alcance y sus validaciones están descritos en [docs/POS_DISENO_TECNICO.md](docs/POS_DISENO_TECNICO.md). La venta no admite descuentos manuales, pagos parciales/combinados, cobros digitales ni devoluciones.
 
 La asignación POS es explícita e independiente del rol de Tesorería. No introduzcas permisos por rol implícitos. Las sesiones tienen un solo cajero responsable; las ventas cobradas serán inmutables y no se permiten devoluciones POS hasta integrar y probar un flujo autorizado de reversión financiera, inventario y caja.
 

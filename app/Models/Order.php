@@ -158,6 +158,11 @@ class Order extends Model
         return $this->belongsTo(PosCashSession::class, 'pos_cash_session_id');
     }
 
+    public function posSaleDraft()
+    {
+        return $this->hasOne(PosSaleDraft::class, 'confirmed_order_id');
+    }
+
     public function items()
     {
         return $this->hasMany(OrderItem::class);

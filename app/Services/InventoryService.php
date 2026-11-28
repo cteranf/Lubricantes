@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Exceptions\InsufficientVersionedInventoryStockException;
 use App\Exceptions\InventoryException;
 use App\Exceptions\InventoryReservationConflictException;
+use App\Models\Branch;
 use App\Models\InventoryMovement;
 use App\Models\InventoryReceiptLine;
 use App\Models\InventoryReservation;
@@ -174,6 +175,109 @@ class InventoryService
         }
 
         return compact('warehouse', 'products', 'inventories');
+    }
+
+    /**
+     * Locks POS sale inventory after the register, cash session, and draft are
+     * locked. Unlike checkout, a POS sale targets its explicitly assigned
+     * warehouse instead of the web default warehouse.
+     *
+     * @return array{warehouse: Warehouse, products: Collection<int, Product>, inventories: Collection<string, WarehouseInventory>}
+     */
+    public function lockPosSaleInventoryContext(int $warehouseId, iterable $productIds): array
+    {
+        $this->requireOuterTransaction();
+        $ids = collect($productIds)->map(fn ($id) => (int) $id)->unique()->sort()->values();
+        if ($ids->isEmpty()) {
+            throw new InventoryException('La venta POS no contiene productos.');
+        }
+
+        // Web checkout locks its pickup branch before warehouses. Lock the POS
+        // branch at the same point in the shared order so its order FK insert
+        // cannot deadlock against a checkout waiting for warehouse stock.
+        $branchId = Warehouse::query()->whereKey($warehouseId)->value('branch_id');
+        $branch = $branchId ? Branch::query()->whereKey($branchId)->lockForUpdate()->first() : null;
+        if (! $branch || ! $branch->is_active) {
+            throw new InventoryException('La sede asignada a la caja ya no está activa.');
+        }
+
+        $warehouses = Warehouse::query()->with('branch')->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+        $warehouse = $warehouses->get($warehouseId);
+        if (! $warehouse instanceof Warehouse) {
+            throw new InventoryException('El almacén asignado a la caja ya no existe.');
+        }
+        $warehouse->setRelation('branch', $branch);
+        $this->assertActive($warehouse);
+
+        foreach ($ids as $productId) {
+            WarehouseInventory::query()->insertOrIgnore([
+                'warehouse_id' => $warehouseId,
+                'product_id' => $productId,
+                'quantity' => 0,
+                'reserved_quantity' => 0,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        }
+
+        $pairs = WarehouseInventory::query()->whereIn('product_id', $ids)
+            ->get(['warehouse_id', 'product_id'])
+            ->map(fn (WarehouseInventory $balance) => [
+                'warehouse_id' => (int) $balance->warehouse_id,
+                'product_id' => (int) $balance->product_id,
+            ])
+            ->concat($ids->map(fn (int $productId) => ['warehouse_id' => $warehouseId, 'product_id' => $productId]));
+        $inventories = $this->balanceLocks->lock($pairs);
+        $products = Product::query()->whereIn('id', $ids)->where('is_active', true)
+            ->orderBy('id')->lockForUpdate()->with('activePromotion')->get()->keyBy('id');
+        if ($products->count() !== $ids->count()) {
+            throw new InventoryException('Uno de los productos ya no está disponible.');
+        }
+
+        return compact('warehouse', 'products', 'inventories');
+    }
+
+    /** Apply POS sale lines using the already acquired canonical lock context. */
+    public function sellPosItemsWithLockedContext(iterable $items, User $cashier, array $context): array
+    {
+        $this->requireOuterTransaction();
+        $items = collect($items)->sortBy(fn (OrderItem $item) => [(int) $item->product_id, (int) $item->id])->values();
+        $warehouse = $context['warehouse'];
+        $products = $context['products'];
+        $inventories = $context['inventories'];
+        $movements = [];
+
+        foreach ($items as $item) {
+            $productId = (int) $item->product_id;
+            $product = $products->get($productId);
+            if (! $product || (int) $item->warehouse_id !== (int) $warehouse->id || (int) $item->quantity < 1) {
+                throw new InventoryException('Una línea de venta no coincide con el almacén o producto bloqueado.');
+            }
+            $balance = $this->lockedBalance($inventories, (int) $warehouse->id, $productId);
+            if ($balance->available_quantity < (int) $item->quantity) {
+                throw new InventoryException("No hay disponibilidad suficiente para {$product->name}; las reservas se mantienen intactas.");
+            }
+            $movements[] = $this->applyLocked(
+                $balance,
+                -(int) $item->quantity,
+                InventoryMovement::SALE,
+                'Venta POS en mostrador',
+                $cashier,
+                'pos_sale',
+                (string) $item->order_id,
+                'pos-sale-order-item-'.$item->id,
+                ['order_item_id' => (int) $item->id]
+            );
+        }
+
+        foreach ($products as $product) {
+            $this->syncProductStockFromLockedBalances(
+                $product,
+                $inventories->filter(fn (WarehouseInventory $balance) => (int) $balance->product_id === (int) $product->id)
+            );
+        }
+
+        return $movements;
     }
 
     /**

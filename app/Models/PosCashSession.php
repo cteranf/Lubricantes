@@ -62,4 +62,9 @@ class PosCashSession extends Model
     {
         return $this->hasMany(PosAuditEvent::class, 'session_id');
     }
+
+    public function saleDrafts()
+    {
+        return $this->hasMany(PosSaleDraft::class, 'session_id');
+    }
 }
