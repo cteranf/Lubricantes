@@ -7,15 +7,21 @@ use App\Http\Resources\ProductResource;
 use App\Models\Product;
 use App\Models\WarehouseInventory;
 use App\Services\InventoryService;
+use App\Services\ProductPricingService;
 use Illuminate\Http\Request;
+use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\Schema;
 
 class ProductController extends Controller
 {
-    public function __construct(private InventoryService $inventory) {}
+    public function __construct(private InventoryService $inventory, private ProductPricingService $pricing) {}
 
     public function index(Request $request)
     {
+        $validated = $request->validate([
+            'offers' => ['sometimes', 'boolean'],
+            'page' => ['sometimes', 'integer', 'min:1', 'max:1000000'],
+        ]);
         $query = Product::query()->with([
             'category', 'brand', 'productModel', 'images', 'activePromotion',
             'specifications:id,product_id,name,value,sort_order',
@@ -49,26 +55,31 @@ class ProductController extends Controller
             $query->where('type', $request->type);
         }
 
-        // Sorting
-        if ($request->has('sort')) {
-            switch ($request->sort) {
-                case 'price_asc':
-                    $query->orderBy('price', 'asc');
-                    break;
-                case 'price_desc':
-                    $query->orderBy('price', 'desc');
-                    break;
-                case 'newest':
-                    $query->orderBy('created_at', 'desc');
-                    break;
-                default:
-                    $query->orderBy('is_featured', 'desc')->orderBy('created_at', 'desc');
-            }
-        } else {
-            $query->orderBy('is_featured', 'desc')->orderBy('created_at', 'desc');
+        if ($request->boolean('offers')) {
+            $this->pricing->applyOfferFilter($query);
         }
 
-        $products = $query->paginate(12);
+        // Sorting
+        $sort = $request->input('sort', 'newest');
+        if ($sort === 'price_asc' || $sort === 'price_desc') {
+            $this->pricing->orderByEffectivePrice($query, $sort === 'price_asc' ? 'asc' : 'desc');
+        } elseif ($sort === 'newest') {
+            $query->orderByDesc('created_at')->orderByDesc('products.id');
+        } else {
+            $query->orderByDesc('products.is_featured')->orderByDesc('products.created_at')->orderByDesc('products.id');
+        }
+
+        $perPage = 12;
+        $total = (clone $query)->count('products.id');
+        $lastPage = max(1, (int) ceil($total / $perPage));
+        $page = min((int) ($validated['page'] ?? 1), $lastPage);
+        $products = new LengthAwarePaginator(
+            (clone $query)->forPage($page, $perPage)->get(),
+            $total,
+            $perPage,
+            $page,
+            ['path' => $request->url(), 'query' => $request->query()],
+        );
         if (Schema::hasTable('warehouse_inventories')) {
             $warehouseId = $this->inventory->defaultWarehouse()->id;
             $sellable = WarehouseInventory::where('warehouse_id', $warehouseId)

@@ -3,6 +3,7 @@
 namespace App\Http\Resources;
 
 use App\Models\Product;
+use App\Services\ProductPricingService;
 use Illuminate\Http\Resources\Json\JsonResource;
 
 class ProductResource extends JsonResource
@@ -14,8 +15,8 @@ class ProductResource extends JsonResource
         $images = $product->relationLoaded('images') ? $product->images : collect();
         $publicImages = $images->filter(fn ($image) => $image->hasPublishedImage())->values();
         $primary = $product->primaryImageRecord();
-        $promotion = $product->relationLoaded('activePromotion') ? $product->getRelation('activePromotion') : null;
-        $salePrice = $promotion?->promotion_price ?? $product->sale_price;
+        $pricing = app(ProductPricingService::class)->quote($product);
+        $salePrice = $pricing['price'] !== $pricing['regular_price'] ? $pricing['price'] : null;
 
         return [
             'id' => (int) $product->id,

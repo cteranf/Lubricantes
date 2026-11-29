@@ -27,6 +27,7 @@ class CatalogFiltersFrontendTest extends TestCase
         $this->assertStringNotContainsString('meta.value = response.data;', $source);
         $this->assertStringContainsString('requestId !== productRequestId', $source);
         $this->assertStringContainsString('productRequestController?.abort()', $source);
+        $this->assertStringContainsString('`${meta.value.from}–${meta.value.to} de ${countLabel}`', $summary);
     }
 
     public function test_category_and_brand_searches_filter_local_options_without_changing_commercial_query(): void
@@ -64,5 +65,27 @@ class CatalogFiltersFrontendTest extends TestCase
         $this->assertStringContainsString('role="status"', $source);
         $this->assertStringContainsString('filter-search:focus-within', $source);
         $this->assertStringContainsString('prefers-reduced-motion: reduce', $source);
+    }
+
+    public function test_offer_filter_pagination_and_sort_state_are_url_backed_and_accessible(): void
+    {
+        $source = file_get_contents(resource_path('js/views/Catalog.vue'));
+        $pagination = file_get_contents(resource_path('js/components/CatalogPagination.vue'));
+
+        $this->assertStringContainsString("offers: firstString(route.query.offers) === '1'", $source);
+        $this->assertStringContainsString('setFilter(\'offers\', $event.target.checked ? \'1\' : undefined)', $source);
+        $this->assertStringContainsString("filters.value.offers && { key: 'offers', label: 'Solo ofertas' }", $source);
+        $this->assertStringContainsString('offers: undefined, sort: undefined, page: undefined', $source);
+        $this->assertStringContainsString("const setSort = value => updateQuery({ sort: value === 'newest' ? undefined : value, page: undefined })", $source);
+        $this->assertSame(2, substr_count($source, '<CatalogPagination'));
+        $this->assertStringContainsString('aria-current="item.page === currentPage ? \'page\' : undefined"', $pagination);
+        $this->assertStringContainsString('aria-label="Página anterior"', $pagination);
+        $this->assertStringContainsString('aria-label="Página siguiente"', $pagination);
+        $this->assertStringContainsString("pages.push({ type: 'ellipsis'", $pagination);
+        $this->assertStringContainsString('item.page === currentPage" @click="$emit', $pagination);
+        $this->assertStringContainsString("offers: filters.value.offers ? '1' : undefined", $source);
+        $this->assertStringContainsString("'/products', {", $source);
+        $this->assertStringContainsString('params: cleanQuery({ ...filters.value, offers:', $source);
+        $this->assertStringContainsString('signal: controller.signal', $source);
     }
 }

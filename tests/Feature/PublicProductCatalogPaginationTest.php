@@ -6,6 +6,7 @@ use App\Models\Brand;
 use App\Models\Category;
 use App\Models\Product;
 use App\Models\ProductModel;
+use App\Models\ProductPromotion;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -44,6 +45,57 @@ class PublicProductCatalogPaginationTest extends TestCase
             ->assertOk()->assertJsonCount(0, 'data')->assertJsonPath('meta.total', 0);
         $this->getJson('/api/v1/products?search=Filtro%20otra')
             ->assertOk()->assertJsonPath('meta.total', 1);
+        $this->getJson('/api/v1/products?page=999')
+            ->assertOk()->assertJsonPath('meta.current_page', 2)->assertJsonPath('meta.last_page', 2)
+            ->assertJsonCount(5, 'data');
+        $this->getJson('/api/v1/products?page=1000001')->assertUnprocessable()->assertJsonValidationErrors('page');
+        $this->getJson('/api/v1/products?page%5B%5D=2')->assertUnprocessable()->assertJsonValidationErrors('page');
+    }
+
+    public function test_offer_filter_and_price_sort_use_current_promotion_and_legacy_sale_price_before_pagination(): void
+    {
+        $category = $this->category('Lubricantes', 'lubricantes-ofertas');
+        $brand = $this->brand('Marca Oferta', 'marca-oferta');
+        $otherBrand = $this->brand('Otra Marca', 'otra-marca-oferta');
+        $regular = $this->product($category, $brand, 'Aceite regular', 'OFFER-REGULAR');
+        $legacy = $this->product($category, $brand, 'Aceite legacy', 'OFFER-LEGACY');
+        $legacy->update(['price' => '100.00', 'sale_price' => '70.00']);
+        $promoted = $this->product($category, $brand, 'Aceite con oferta vigente', 'OFFER-CURRENT');
+        $promoted->update(['price' => '100.00', 'sale_price' => '80.00']);
+        $samePrice = $this->product($category, $brand, 'Aceite con oferta al mismo precio', 'OFFER-SAME-PRICE');
+        $samePrice->update(['price' => '100.00', 'sale_price' => '100.00']);
+        $expired = $this->product($category, $brand, 'Aceite con oferta vencida', 'OFFER-EXPIRED');
+        $expired->update(['price' => '100.00', 'sale_price' => '100.00']);
+        $future = $this->product($category, $brand, 'Aceite con oferta futura', 'OFFER-FUTURE');
+        $future->update(['price' => '100.00', 'sale_price' => '100.00']);
+        $otherBrandProduct = $this->product($category, $otherBrand, 'Aceite en otra marca', 'OFFER-OTHER');
+        $otherBrandProduct->update(['price' => '100.00', 'sale_price' => '100.00']);
+
+        ProductPromotion::query()->create(['product_id' => $promoted->id, 'promotion_price' => '50.00', 'starts_at' => now()->subDay(), 'ends_at' => now()->addDay(), 'is_active' => true]);
+        ProductPromotion::query()->create(['product_id' => $samePrice->id, 'promotion_price' => '50.00', 'starts_at' => now()->subDay(), 'ends_at' => now()->addDay(), 'is_active' => true]);
+        ProductPromotion::query()->create(['product_id' => $expired->id, 'promotion_price' => '20.00', 'starts_at' => now()->subDays(3), 'ends_at' => now()->subDay(), 'is_active' => true]);
+        ProductPromotion::query()->create(['product_id' => $future->id, 'promotion_price' => '10.00', 'starts_at' => now()->addDay(), 'ends_at' => now()->addDays(2), 'is_active' => true]);
+        ProductPromotion::query()->create(['product_id' => $otherBrandProduct->id, 'promotion_price' => '40.00', 'starts_at' => now()->subDay(), 'ends_at' => now()->addDay(), 'is_active' => true]);
+
+        $offers = $this->getJson('/api/v1/products?offers=1&sort=price_asc')
+            ->assertOk()->assertJsonPath('meta.total', 4)->assertJsonCount(4, 'data');
+        $offerIds = array_column($offers->json('data'), 'id');
+        $this->assertSame([$otherBrandProduct->id, $promoted->id, $samePrice->id, $legacy->id], $offerIds);
+        $this->assertNotContains($regular->id, $offerIds);
+        $this->assertNotContains($expired->id, $offerIds);
+        $this->assertNotContains($future->id, $offerIds);
+        $this->assertSame('40.00', $offers->json('data.0.sale_price'));
+        $this->assertSame('50.00', $offers->json('data.1.sale_price'));
+        $this->assertSame('50.00', $offers->json('data.2.sale_price'));
+
+        $this->getJson('/api/v1/products?offers=1&sort=price_desc&category=lubricantes-ofertas&brand=marca-oferta&search=Aceite')
+            ->assertOk()->assertJsonPath('meta.total', 3)
+            ->assertJsonPath('data.0.id', $legacy->id)
+            ->assertJsonPath('data.1.id', $promoted->id)
+            ->assertJsonPath('data.2.id', $samePrice->id);
+
+        $this->getJson('/api/v1/products?offers=1&brand=otra-marca-oferta&search=Aceite%20regular')
+            ->assertOk()->assertJsonCount(0, 'data')->assertJsonPath('meta.total', 0);
     }
 
     public function test_public_catalog_search_matches_product_model_name_without_breaking_other_search_or_filters(): void
@@ -99,11 +151,14 @@ class PublicProductCatalogPaginationTest extends TestCase
         }
 
         $smallProductQueryCount = $this->queryCountFor('/api/v1/products');
+        $smallOfferQueryCount = $this->queryCountFor('/api/v1/products?offers=1&sort=price_asc');
         foreach (range(3, 18) as $number) {
             $this->product($category, $brand, 'Producto '.$number);
         }
         $manyProductQueryCount = $this->queryCountFor('/api/v1/products');
+        $manyOfferQueryCount = $this->queryCountFor('/api/v1/products?offers=1&sort=price_asc');
         $this->assertSame($smallProductQueryCount, $manyProductQueryCount, 'The listing query count must remain constant as products grow.');
+        $this->assertSame($smallOfferQueryCount, $manyOfferQueryCount, 'Offer filtering and effective-price sorting must not add queries per product.');
 
         $smallCategoryCount = $this->queryCountFor('/api/v1/categories');
         foreach (range(1, 25) as $number) {

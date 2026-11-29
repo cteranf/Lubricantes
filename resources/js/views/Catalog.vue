@@ -16,24 +16,14 @@
                     <p class="mt-3 text-base leading-relaxed text-slate-600 sm:text-lg">Explora lubricantes y productos disponibles para el cuidado de tu vehículo.</p>
                 </header>
 
-                <section class="mb-6 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5" aria-label="Buscar y ordenar productos">
-                    <div class="grid grid-cols-1 gap-4 md:grid-cols-[minmax(0,1fr)_auto]">
-                        <form role="search" class="relative" @submit.prevent="submitSearch">
-                            <label for="catalog-search" class="mb-2 block text-sm font-bold text-slate-800">Buscar en el catálogo</label>
-                            <div class="relative">
-                                <input id="catalog-search" v-model="searchDraft" type="search" class="search-input pr-12" placeholder="Nombre, modelo o SKU del producto" autocomplete="off">
-                                <button type="submit" class="search-button" :disabled="!searchDraft.trim() && !filters.search" aria-label="Buscar en el catálogo"><i class="pi pi-search" aria-hidden="true"></i></button>
-                            </div>
-                        </form>
-                        <div class="md:w-52">
-                            <label for="catalog-sort" class="mb-2 block text-sm font-bold text-slate-800">Ordenar por</label>
-                            <select id="catalog-sort" :value="filters.sort" class="h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-800 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20" @change="setSort($event.target.value)">
-                                <option value="newest">Más recientes</option>
-                                <option value="price_asc">Menor precio</option>
-                                <option value="price_desc">Mayor precio</option>
-                            </select>
+                <section class="mb-5 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5" aria-label="Buscar productos">
+                    <form role="search" class="relative" @submit.prevent="submitSearch">
+                        <label for="catalog-search" class="mb-2 block text-sm font-bold text-slate-800">Buscar en el catálogo</label>
+                        <div class="relative">
+                            <input id="catalog-search" v-model="searchDraft" type="search" class="search-input pr-12" placeholder="Nombre, modelo o SKU del producto" autocomplete="off">
+                            <button type="submit" class="search-button" :disabled="!searchDraft.trim() && !filters.search" aria-label="Buscar en el catálogo"><i class="pi pi-search" aria-hidden="true"></i></button>
                         </div>
-                    </div>
+                    </form>
                 </section>
 
                 <div class="mb-6 flex flex-wrap items-center gap-3 lg:hidden">
@@ -41,17 +31,29 @@
                         <i class="pi pi-sliders-h" aria-hidden="true"></i> Filtros
                         <span v-if="activeFilterCount" class="flex h-6 min-w-6 items-center justify-center rounded-full bg-blue-700 px-1.5 text-xs font-black text-white">{{ activeFilterCount }}</span>
                     </button>
-                    <p class="text-sm font-semibold text-slate-600">{{ resultsSummary }}</p>
                 </div>
 
-                <div v-if="activeFilters.length" class="mb-6 flex flex-wrap items-center gap-2" aria-label="Filtros activos">
+                <div v-if="activeFilters.length" class="mb-5 flex flex-wrap items-center gap-2" aria-label="Filtros activos">
                     <button v-for="filter in activeFilters" :key="filter.key" type="button" class="inline-flex min-h-10 items-center gap-2 rounded-full border border-blue-200 bg-blue-50 px-3 py-2 text-sm font-bold text-blue-800 transition hover:bg-blue-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700" :aria-label="`Quitar filtro ${filter.label}`" @click="removeFilter(filter.key)">
                         {{ filter.label }} <i class="pi pi-times text-xs" aria-hidden="true"></i>
                     </button>
                     <button type="button" class="min-h-10 rounded-lg px-3 text-sm font-bold text-slate-600 underline decoration-slate-300 underline-offset-4 hover:text-blue-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700" @click="clearFilters">Limpiar filtros</button>
                 </div>
 
-                <div class="flex items-start gap-8">
+                <section class="mb-5 grid min-w-0 gap-3 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4 lg:grid-cols-[minmax(0,1fr)_13rem_auto] lg:items-center" aria-label="Controles de resultados">
+                    <p class="min-w-0 text-sm font-semibold text-slate-700" role="status" aria-live="polite">{{ resultsSummary }}</p>
+                    <div class="min-w-0">
+                        <label for="catalog-sort" class="sr-only">Ordenar por</label>
+                        <select id="catalog-sort" :value="filters.sort" class="h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-800 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20" @change="setSort($event.target.value)">
+                            <option value="newest">Más recientes</option>
+                            <option value="price_asc">Menor precio</option>
+                            <option value="price_desc">Mayor precio</option>
+                        </select>
+                    </div>
+                    <CatalogPagination :current-page="meta.current_page" :last-page="meta.last_page" @page="setPage" />
+                </section>
+
+                <div class="flex items-start gap-5 lg:gap-8">
                     <div
                         :class="[
                             mobileFiltersOpen ? 'fixed inset-0 z-[70] flex justify-end bg-slate-950/60' : 'hidden',
@@ -75,6 +77,14 @@
                             </div>
 
                             <div class="flex-1 space-y-7 p-5">
+                                <section class="filter-section" aria-labelledby="offers-filter-heading">
+                                    <h3 id="offers-filter-heading" class="filter-section-heading">Ofertas</h3>
+                                    <label class="flex min-h-11 cursor-pointer items-center gap-3 rounded-xl border border-slate-200 px-3 py-2 text-sm font-semibold text-slate-800 hover:bg-slate-50">
+                                        <input type="checkbox" class="h-4 w-4 accent-blue-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700" :checked="filters.offers" @change="setFilter('offers', $event.target.checked ? '1' : undefined)">
+                                        Solo ofertas
+                                    </label>
+                                </section>
+
                                 <details open class="filter-section">
                                     <summary class="filter-section-heading">Categorías</summary>
                                     <div v-if="optionsState.categoriesLoading" class="space-y-2" aria-busy="true"><Skeleton v-for="index in 4" :key="index" width="100%" height="2.75rem" /></div>
@@ -120,13 +130,7 @@
 
                     <section id="catalog-results" class="min-w-0 flex-1 scroll-mt-32" aria-labelledby="results-heading">
                         <h2 id="results-heading" class="sr-only">Resultados del catálogo</h2>
-                        <div class="mb-6 hidden items-end justify-between gap-4 lg:flex">
-                            <div>
-                                <p class="text-2xl font-black text-slate-950" aria-hidden="true">Resultados</p>
-                                <p class="mt-1 text-sm font-semibold text-slate-600">{{ resultsSummary }}</p>
-                            </div>
-                            <span v-if="loading" class="inline-flex items-center gap-2 text-sm font-semibold text-blue-700" role="status"><i class="pi pi-spin pi-spinner" aria-hidden="true"></i> Actualizando</span>
-                        </div>
+                        <span v-if="loading" class="mb-4 inline-flex items-center gap-2 text-sm font-semibold text-blue-700" role="status"><i class="pi pi-spin pi-spinner" aria-hidden="true"></i> Actualizando productos</span>
                         <div v-if="loading" class="catalog-product-grid" aria-busy="true" aria-label="Cargando productos">
                             <div v-for="index in 6" :key="index" class="overflow-hidden rounded-2xl border border-slate-200 bg-white"><Skeleton width="100%" height="13rem" /><div class="space-y-3 p-5"><Skeleton width="35%" /><Skeleton width="90%" height="1.5rem" /><Skeleton width="60%" /><Skeleton width="45%" height="2rem" /><Skeleton width="100%" height="2.75rem" /></div></div>
                         </div>
@@ -143,14 +147,9 @@
                             <ProductCard v-for="product in products" :key="product.id" :product="product" variant="catalog" />
                         </div>
 
-                        <nav v-if="!loading && !loadError && meta.last_page > 1" class="mt-9 flex flex-wrap items-center justify-center gap-2" aria-label="Paginación del catálogo">
-                            <button type="button" class="pagination-button" :disabled="meta.current_page <= 1" aria-label="Página anterior" @click="setPage(meta.current_page - 1)"><i class="pi pi-chevron-left" aria-hidden="true"></i><span class="hidden sm:inline">Anterior</span></button>
-                            <div class="hidden items-center gap-2 sm:flex">
-                                <button v-for="page in pageNumbers" :key="page" type="button" class="pagination-page" :class="page === meta.current_page && 'pagination-page-active'" :aria-current="page === meta.current_page ? 'page' : undefined" :aria-label="`Ir a la página ${page}`" @click="setPage(page)">{{ page }}</button>
-                            </div>
-                            <span class="min-h-11 px-2 py-3 text-sm font-bold text-slate-700 sm:hidden">{{ meta.current_page }} / {{ meta.last_page }}</span>
-                            <button type="button" class="pagination-button" :disabled="meta.current_page >= meta.last_page" aria-label="Página siguiente" @click="setPage(meta.current_page + 1)"><span class="hidden sm:inline">Siguiente</span><i class="pi pi-chevron-right" aria-hidden="true"></i></button>
-                        </nav>
+                        <div v-if="!loading && !loadError && meta.last_page > 1" class="mt-8 flex justify-center">
+                            <CatalogPagination :current-page="meta.current_page" :last-page="meta.last_page" @page="setPage" />
+                        </div>
                     </section>
                 </div>
             </div>
@@ -165,6 +164,7 @@ import { getSiteSeoConfig, useSiteSeo } from '@/composables/useSiteSeo';
 import Skeleton from 'primevue/skeleton';
 import api from '@/api';
 import ProductCard from '@/components/ProductCard.vue';
+import CatalogPagination from '@/components/CatalogPagination.vue';
 import AppLayout from '@/layouts/AppLayout.vue';
 
 const route = useRoute();
@@ -199,11 +199,12 @@ const filters = computed(() => {
         brand: firstString(route.query.brand).trim(),
         viscosity: firstString(route.query.viscosity).trim(),
         type: firstString(route.query.type).trim(),
+        offers: firstString(route.query.offers) === '1',
         sort: ['newest', 'price_asc', 'price_desc'].includes(sort) ? sort : 'newest',
         page: Number.isInteger(page) && page > 0 ? page : 1,
     };
 });
-const activeFilterCount = computed(() => ['search', 'category', 'brand', 'viscosity', 'type'].filter(key => filters.value[key]).length);
+const activeFilterCount = computed(() => ['search', 'category', 'brand', 'viscosity', 'type', 'offers'].filter(key => filters.value[key]).length);
 const categoryName = slug => categories.value.find(item => item.slug === slug)?.name || slug;
 const brandName = slug => brands.value.find(item => item.slug === slug)?.name || slug;
 const normalizeOptionText = value => String(value ?? '').toLocaleLowerCase('es').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
@@ -223,6 +224,7 @@ const activeFilters = computed(() => [
     filters.value.brand && { key: 'brand', label: `Marca: ${brandName(filters.value.brand)}` },
     filters.value.viscosity && { key: 'viscosity', label: `Viscosidad: ${filters.value.viscosity}` },
     filters.value.type && { key: 'type', label: `Tipo: ${filters.value.type}` },
+    filters.value.offers && { key: 'offers', label: 'Solo ofertas' },
 ].filter(Boolean));
 const resultsSummary = computed(() => {
     if (loading.value) return 'Buscando productos…';
@@ -231,14 +233,8 @@ const resultsSummary = computed(() => {
     if (!Number.isFinite(total) || total <= 0) return '0 productos';
     const countLabel = `${total} ${total === 1 ? 'producto' : 'productos'}`;
     return meta.value.from !== null && meta.value.from !== undefined && meta.value.to !== null && meta.value.to !== undefined
-        ? `${countLabel} · ${meta.value.from}-${meta.value.to}`
+        ? `${meta.value.from}–${meta.value.to} de ${countLabel}`
         : countLabel;
-});
-const pageNumbers = computed(() => {
-    const last = Number(meta.value.last_page || 1);
-    const current = Number(meta.value.current_page || 1);
-    const start = Math.max(1, Math.min(current - 2, last - 4));
-    return Array.from({ length: Math.min(5, last) }, (_, index) => start + index);
 });
 const requestSignature = computed(() => JSON.stringify({ filters: filters.value, rawCategory: route.query.category }));
 const visibleCategories = computed(() => {
@@ -294,7 +290,7 @@ const updateQuery = (changes, replace = false) => {
 };
 const setFilter = (key, value) => updateQuery({ [key]: value, page: undefined });
 const removeFilter = key => updateQuery({ [key]: undefined, page: undefined });
-const clearFilters = () => updateQuery({ search: undefined, category: undefined, brand: undefined, viscosity: undefined, type: undefined, sort: undefined, page: undefined });
+const clearFilters = () => updateQuery({ search: undefined, category: undefined, brand: undefined, viscosity: undefined, type: undefined, offers: undefined, sort: undefined, page: undefined });
 const setSort = value => updateQuery({ sort: value === 'newest' ? undefined : value, page: undefined });
 const setPage = page => {
     if (page < 1 || page > Number(meta.value.last_page || 1) || page === Number(meta.value.current_page)) return;
@@ -328,7 +324,10 @@ const loadProducts = async () => {
     loadError.value = '';
     products.value = [];
     try {
-        const response = await api.get('/products', { params: cleanQuery(filters.value), signal: controller.signal });
+        const response = await api.get('/products', {
+            params: cleanQuery({ ...filters.value, offers: filters.value.offers ? '1' : undefined }),
+            signal: controller.signal,
+        });
         if (requestId !== productRequestId) return;
         const pagination = response.data?.meta;
         if (!pagination || !Number.isFinite(Number(pagination.total))) {
@@ -427,12 +426,7 @@ onBeforeUnmount(() => {
 .filter-option:hover { background: #f1f5f9; color: #1d4ed8; }
 .filter-option:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; }
 .filter-option-active { background: #eff6ff; color: #1e40af; font-weight: 800; }
-.pagination-button, .pagination-page { display: inline-flex; min-height: 44px; min-width: 44px; align-items: center; justify-content: center; gap: .4rem; border: 1px solid #cbd5e1; border-radius: .75rem; background: white; padding: .6rem .8rem; color: #334155; font-size: .875rem; font-weight: 800; transition: background-color .15s ease, border-color .15s ease; }
-.pagination-button:hover:not(:disabled), .pagination-page:hover { border-color: #93c5fd; background: #eff6ff; color: #1d4ed8; }
-.pagination-button:focus-visible, .pagination-page:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; }
-.pagination-button:disabled { cursor: not-allowed; opacity: .4; }
-.pagination-page-active { border-color: #1d4ed8; background: #1d4ed8; color: white; }
 @media (min-width: 640px) { .catalog-product-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.5rem; } }
 @media (min-width: 1024px) { .catalog-product-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
-@media (prefers-reduced-motion: reduce) { .filter-section-heading::after, .filter-option, .pagination-button, .pagination-page { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .filter-section-heading::after, .filter-option { transition: none; } }
 </style>
