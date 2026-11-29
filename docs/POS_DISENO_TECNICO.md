@@ -80,6 +80,18 @@ La venta y la administración de cajas usan `AdminLayout` para mantener una nave
 
 La pantalla de cajas crea registros desde un modal y muestra errores de validación junto a sus campos. Desactivar cajas y revocar asignaciones requieren confirmación. En la pantalla de venta, la navegación advierte si hay cambios de venta no guardados; cerrar la caja permanece como acción separada del cobro. La revisión QA visual de esta navegación debe registrarse por viewport cuando se realice.
 
+## Proformas comerciales de borrador
+
+La proforma es una copia privada e inmutable de la cotización vigente del borrador POS, separada del pedido y de las series fiscales. Las rutas `GET/POST /api/v1/pos/sales/{draft}/proformas` enumeran o generan copias; `GET /api/v1/pos/proformas/{proforma}/preview` y `/pdf` sirven la vista imprimible y PDF en `a4`, `80mm` o `58mm`. Todas usan el middleware de asignación POS y verifican que el cajero sea el dueño del borrador.
+
+La migración `2026_11_28_210000_create_pos_sale_proformas.php` añade solo la tabla de snapshots. Su rollback se detiene si ya existen proformas, para no borrar cotizaciones entregadas al cliente; solo se revierte después de archivar esos documentos mediante un procedimiento autorizado.
+
+Para generar, la interfaz guarda primero el borrador y envía su versión y hash de cotización vigente. La clave idempotente permite recuperar la misma proforma si se pierde la respuesta. El snapshot conserva cotización, promociones aplicadas, comprador, vendedor, sede y datos operativos al momento de emisión. Editar el borrador produce una nueva cotización, pero no altera documentos existentes. La vigencia está fijada en 15 minutos; no fija precios ni reserva stock. Generar, previsualizar, descargar o imprimir no crea pedidos, pagos, movimientos de caja, reservas ni movimientos de inventario. La conversión posterior en venta continúa usando las validaciones actuales de precio, promoción, disponibilidad, sesión y permisos.
+
+Se usan plantillas Blade propias por formato y Dompdf ya instalado. La impresión utiliza el diálogo del navegador; no hay impresión silenciosa ni integración con hardware. La leyenda «Proforma. No acredita pago ni es comprobante de pago tributario» queda en el documento y en el pie repetido. Si el snapshot tributario está incompleto, se indica que no hay desglose disponible y no se inventan importes. La revisión de una plantilla no equivale a probar un ticketero: la compatibilidad con impresoras físicas y la legibilidad final en equipos y rollos reales queda pendiente.
+
+En la validación QA del 28/11/2026 se generaron los tres PDFs desde una cotización sintética con nombre largo y acentos, seis unidades, precio regular S/ 109, promoción a S/ 100 y total S/ 600. A4 y ambos anchos de ticket se revisaron visualmente sin recorte después de configurar Dompdf para usar medio `print`. La vista previa web mostró los mismos datos. El navegador integrado no abrió su diálogo nativo desde el botón de impresión; la salida se verificó como plantilla imprimible compartida y PDF generado, no como impresión física.
+
 ## Pruebas y estado comprobado
 
 Cobertura de esta entrega:
@@ -87,6 +99,10 @@ Cobertura de esta entrega:
 - [PosCashFoundationTest.php](../tests/Feature/PosCashFoundationTest.php): permisos, asignaciones, apertura/cierre, diferencias, reintentos, inmutabilidad Eloquent y canal web por defecto.
 - [MySqlPosCashSessionConcurrencyTest.php](../tests/Feature/MySqlPosCashSessionConcurrencyTest.php): apertura/apertura, cierre/cierre con esperas observadas en InnoDB y rollback/reaplicación conservando un pedido existente.
 - [MySqlOrderCheckoutInventoryConcurrencyTest.php](../tests/Feature/MySqlOrderCheckoutInventoryConcurrencyTest.php): dos checkouts concurrentes por la última unidad y una única reserva.
+- [PosSaleProformaTest.php](../tests/Feature/PosSaleProformaTest.php): snapshots inmutables, promoción, revalidación de cotización, permisos y generación de los tres formatos sin efectos de venta.
+- [MySqlPosSaleProformaLifecycleTest.php](../tests/Feature/MySqlPosSaleProformaLifecycleTest.php): rollback/reaplicación, protección de snapshots y generación concurrente con la misma clave en conexiones InnoDB independientes.
+
+Validación de cierre de proformas (28/11/2026): `PosSaleProformaTest` 3 pruebas / 76 assertions; `MySqlPosSaleProformaLifecycleTest` 3 / 56 en MySQL 8.4.3/InnoDB. La revisión PDF confirmó una página por formato para el caso sintético de una línea; la prueba de proforma verifica además una cotización A4 de varias páginas. La compatibilidad física con impresoras y rollos sigue sin probarse.
 
 Validación de la segunda entrega en el corte actual:
 

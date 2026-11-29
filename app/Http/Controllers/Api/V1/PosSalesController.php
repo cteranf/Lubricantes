@@ -6,8 +6,10 @@ use App\Http\Controllers\Controller;
 use App\Models\Order;
 use App\Models\PosCashSession;
 use App\Models\PosSaleDraft;
+use App\Models\PosSaleProforma;
 use App\Services\CommercialOrderPdfService;
 use App\Services\PosCashSessionService;
+use App\Services\PosSaleProformaDocumentService;
 use App\Services\PosSaleService;
 use App\Support\SalesReceiptRules;
 use Illuminate\Http\Request;
@@ -91,6 +93,71 @@ class PosSalesController extends Controller
         ]);
 
         return response()->json(['data' => $this->sales->confirm((int) $draft->id, $request->user(), $data)]);
+    }
+
+    public function proformas(Request $request, PosSaleDraft $draft)
+    {
+        $this->assertDraftOwner($draft, $request);
+
+        return response()->json(['data' => $draft->proformas()->where('cashier_user_id', $request->user()->id)->latest('id')->get()
+            ->map(fn (PosSaleProforma $proforma) => $this->proformaData($proforma))->values()], 200, ['Cache-Control' => 'private, no-store']);
+    }
+
+    public function createProforma(Request $request, PosSaleDraft $draft)
+    {
+        $this->assertDraftOwner($draft, $request);
+        $data = $request->validate([
+            'version' => ['required', 'integer', 'min:1'],
+            'quote_hash' => ['required', 'string', 'regex:/\A[a-f0-9]{64}\z/D'],
+            'idempotency_key' => ['required', 'uuid'],
+        ]);
+        $proforma = $this->sales->createProforma((int) $draft->id, $request->user(), (int) $data['version'], $data['quote_hash'], $data['idempotency_key']);
+
+        return response()->json(['data' => $this->proformaData($proforma)], $proforma->wasRecentlyCreated ? 201 : 200, ['Cache-Control' => 'private, no-store']);
+    }
+
+    public function proformaPreview(Request $request, PosSaleProforma $proforma, PosSaleProformaDocumentService $documents)
+    {
+        $proforma = $this->authorizedProforma($proforma, $request);
+
+        return response($documents->preview($proforma, (string) $request->query('format', 'a4')), 200, [
+            'Content-Type' => 'text/html; charset=UTF-8', 'Cache-Control' => 'private, no-store, max-age=0', 'X-Content-Type-Options' => 'nosniff',
+        ]);
+    }
+
+    public function proformaPdf(Request $request, PosSaleProforma $proforma, PosSaleProformaDocumentService $documents)
+    {
+        $proforma = $this->authorizedProforma($proforma, $request);
+        $format = (string) $request->query('format', 'a4');
+        $contents = $documents->pdf($proforma, $format);
+
+        return response($contents, 200, [
+            'Content-Type' => 'application/pdf',
+            'Content-Disposition' => 'attachment; filename="proforma-'.$proforma->reference.'-'.$format.'.pdf"',
+            'Cache-Control' => 'private, no-store, max-age=0', 'Pragma' => 'no-cache', 'Vary' => 'Authorization, Cookie',
+            'X-Content-Type-Options' => 'nosniff',
+        ]);
+    }
+
+    private function authorizedProforma(PosSaleProforma $candidate, Request $request): PosSaleProforma
+    {
+        $proforma = $this->sales->proformaForCashier((int) $candidate->id, $request->user());
+        abort_unless($proforma->draft !== null, 404);
+        $this->assertDraftOwner($proforma->draft, $request);
+
+        return $proforma;
+    }
+
+    private function proformaData(PosSaleProforma $proforma): array
+    {
+        return [
+            'id' => (int) $proforma->id, 'reference' => $proforma->reference,
+            'draft_version' => (int) $proforma->draft_version, 'quote_hash' => $proforma->quote_hash,
+            'issued_at' => $proforma->issued_at?->toISOString(), 'valid_until' => $proforma->valid_until?->toISOString(),
+            'preview_url' => '/api/v1/pos/proformas/'.$proforma->id.'/preview?format=a4',
+            'pdf_url' => '/api/v1/pos/proformas/'.$proforma->id.'/pdf?format=a4',
+            'snapshot' => $proforma->snapshot,
+        ];
     }
 
     public function document(Request $request, Order $order, string $kind, CommercialOrderPdfService $documents): Response

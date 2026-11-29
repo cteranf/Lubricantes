@@ -90,4 +90,24 @@ class PosCashSalesFrontendTest extends TestCase
         $this->assertStringContainsString("confirm.require({ header: 'Revocar asignación'", $registers);
         $this->assertStringContainsString('v-if="canAccessPos" to="/pos"', $registers);
     }
+
+    public function test_pos_proforma_actions_use_saved_versioned_quotes_and_keep_print_separate_from_payment(): void
+    {
+        $sales = file_get_contents(resource_path('js/views/PosSales.vue'));
+        $routes = file_get_contents(base_path('routes/api.php'));
+        $this->assertStringContainsString('Previsualizar proforma', $sales);
+        $this->assertStringContainsString('const saved = await saveDraft()', $sales);
+        $this->assertStringContainsString('if (!saved || !activeDraft.value', $sales);
+        $this->assertStringContainsString('Recuperar proforma', $sales);
+        $this->assertStringContainsString('/pos/sales/${activeDraft.value.id}/proformas', $sales);
+        $this->assertStringContainsString('quote_hash: activeDraft.value.quote_hash', $sales);
+        $this->assertStringContainsString('version: activeDraft.value.version', $sales);
+        $this->assertStringContainsString('sessionStorage', $sales);
+        $this->assertStringContainsString('Descargar PDF', $sales);
+        $this->assertStringContainsString('printProforma', $sales);
+        $this->assertStringContainsString('Confirmar cobro en efectivo', $sales);
+        $this->assertStringContainsString('/sales/{draft}/proformas', $routes);
+        $this->assertStringContainsString('/proformas/{proforma}/pdf', $routes);
+        $this->assertStringContainsString("Route::middleware('pos_cashier')->prefix('pos')", $routes);
+    }
 }

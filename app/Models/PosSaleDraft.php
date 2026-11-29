@@ -44,4 +44,9 @@ class PosSaleDraft extends Model
     {
         return $this->belongsTo(Order::class, 'confirmed_order_id');
     }
+
+    public function proformas()
+    {
+        return $this->hasMany(PosSaleProforma::class, 'draft_id');
+    }
 }

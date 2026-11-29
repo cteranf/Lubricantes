@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\BusinessProfile;
 use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\PosAuditEvent;
@@ -9,6 +10,7 @@ use App\Models\PosCashMovement;
 use App\Models\PosCashSession;
 use App\Models\PosRegister;
 use App\Models\PosSaleDraft;
+use App\Models\PosSaleProforma;
 use App\Models\Product;
 use App\Models\ProductBarcode;
 use App\Models\User;
@@ -16,11 +18,14 @@ use App\Models\WarehouseInventory;
 use App\Support\SalesReceiptRules;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 
 final class PosSaleService
 {
+    private const PROFORMA_VALIDITY_MINUTES = 15;
+
     public function __construct(
         private PosCashSessionService $sessions,
         private InventoryService $inventory,
@@ -186,6 +191,90 @@ final class PosSaleService
         $quote = $this->quote($draft->items_snapshot, (int) $draft->session->register->warehouse_id);
 
         return $this->draftData($draft, $quote['snapshot'], $quote['hash'], ! hash_equals($draft->quote_hash, $quote['hash']));
+    }
+
+    public function createProforma(int $draftId, User $cashier, int $version, string $quoteHash, string $idempotencyKey): PosSaleProforma
+    {
+        $existing = PosSaleProforma::query()->where('idempotency_key', $idempotencyKey)->first();
+        if ($existing) {
+            abort_unless((int) $existing->draft_id === $draftId && (int) $existing->cashier_user_id === (int) $cashier->id
+                && (int) $existing->draft_version === $version && hash_equals($existing->quote_hash, $quoteHash),
+                409, 'La clave de proforma ya fue utilizada con otros datos.');
+
+            return $existing;
+        }
+        $locator = PosSaleDraft::query()->whereKey($draftId)->where('cashier_user_id', $cashier->id)->firstOrFail();
+
+        try {
+            return DB::transaction(function () use ($locator, $cashier, $version, $quoteHash, $idempotencyKey): PosSaleProforma {
+                $session = $this->sessions->lockOpenSessionForSale((int) $locator->session_id, $cashier);
+                $session->loadMissing('register.warehouse.branch');
+                $draft = PosSaleDraft::query()->whereKey($locator->id)->lockForUpdate()->firstOrFail();
+                $existing = PosSaleProforma::query()->where('idempotency_key', $idempotencyKey)->first();
+                if ($existing) {
+                    abort_unless((int) $existing->draft_id === (int) $draft->id && (int) $existing->cashier_user_id === (int) $cashier->id
+                        && (int) $existing->draft_version === $version && hash_equals($existing->quote_hash, $quoteHash),
+                        409, 'La clave de proforma ya fue utilizada con otros datos.');
+
+                    return $existing;
+                }
+                abort_if($draft->status !== PosSaleDraft::DRAFT, 409, 'Solo se generan proformas desde borradores POS vigentes.');
+                abort_if((int) $draft->version !== $version, 409, 'El borrador cambió. Carga la versión vigente antes de generar la proforma.');
+                $quote = $this->quote($draft->items_snapshot, (int) $session->register->warehouse_id);
+                abort_if(! hash_equals($quote['hash'], $quoteHash), 409, 'La cotización cambió. Actualiza el borrador y revisa los importes.');
+
+                $issuedAt = now();
+                $snapshot = [
+                    'reference' => 'PF-'.strtoupper(Str::random(10)),
+                    'draft_id' => (int) $draft->id,
+                    'draft_version' => (int) $draft->version,
+                    'quote_hash' => $quote['hash'],
+                    'issued_at' => $issuedAt->toISOString(),
+                    'valid_until' => $issuedAt->copy()->addMinutes(self::PROFORMA_VALIDITY_MINUTES)->toISOString(),
+                    'cashier_name' => (string) $cashier->name,
+                    'branch_name' => $session->register->warehouse->branch?->name,
+                    'warehouse_name' => $session->register->warehouse?->name,
+                    'register_name' => $session->register?->name,
+                    'buyer' => $draft->buyer_snapshot,
+                    'quote' => $quote['snapshot'],
+                    'tax_status' => data_get($quote['snapshot'], 'tax_snapshot.status', 'incomplete'),
+                    'notice' => 'Proforma. No acredita pago ni es comprobante de pago tributario',
+                    'price_and_stock_notice' => 'La vigencia de esta proforma no garantiza el precio ni reserva existencias.',
+                    'tax_notice' => data_get($quote['snapshot'], 'tax_snapshot.status') === 'complete'
+                        ? null : 'Desglose tributario no disponible por configuración incompleta; no se inventan importes.',
+                    'seller_name' => BusinessProfile::query()->where('singleton_key', BusinessProfile::SINGLETON_KEY)->value('commercial_name'),
+                ];
+
+                return PosSaleProforma::query()->create([
+                    'draft_id' => $draft->id,
+                    'cashier_user_id' => $cashier->id,
+                    'reference' => $snapshot['reference'],
+                    'idempotency_key' => $idempotencyKey,
+                    'draft_version' => $draft->version,
+                    'quote_hash' => $quote['hash'],
+                    'snapshot' => $snapshot,
+                    'issued_at' => $issuedAt,
+                    'valid_until' => $issuedAt->copy()->addMinutes(self::PROFORMA_VALIDITY_MINUTES),
+                ]);
+            });
+        } catch (QueryException $exception) {
+            if (! $this->isUniqueViolation($exception)) {
+                throw $exception;
+            }
+            $existing = PosSaleProforma::query()->where('idempotency_key', $idempotencyKey)->first();
+            if (! $existing || (int) $existing->draft_id !== $draftId || (int) $existing->cashier_user_id !== (int) $cashier->id
+                || (int) $existing->draft_version !== $version || ! hash_equals($existing->quote_hash, $quoteHash)) {
+                throw new ConflictHttpException('La clave de proforma ya fue utilizada con otros datos.', $exception);
+            }
+
+            return $existing;
+        }
+    }
+
+    public function proformaForCashier(int $proformaId, User $cashier): PosSaleProforma
+    {
+        return PosSaleProforma::query()->whereKey($proformaId)->where('cashier_user_id', $cashier->id)
+            ->with('draft.session.register.assignments')->firstOrFail();
     }
 
     public function confirm(int $draftId, User $cashier, array $input): array

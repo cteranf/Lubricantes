@@ -360,6 +360,10 @@ Route::prefix('v1')->group(function () {
             Route::put('/sales/{draft}', [PosSalesController::class, 'update'])->name('sales.update');
             Route::post('/sales/{draft}/cancel', [PosSalesController::class, 'cancel'])->name('sales.cancel');
             Route::post('/sales/{draft}/confirm', [PosSalesController::class, 'confirm'])->name('sales.confirm');
+            Route::get('/sales/{draft}/proformas', [PosSalesController::class, 'proformas'])->name('sales.proformas.index');
+            Route::post('/sales/{draft}/proformas', [PosSalesController::class, 'createProforma'])->name('sales.proformas.store');
+            Route::get('/proformas/{proforma}/preview', [PosSalesController::class, 'proformaPreview'])->name('proformas.preview');
+            Route::get('/proformas/{proforma}/pdf', [PosSalesController::class, 'proformaPdf'])->name('proformas.pdf');
             Route::get('/orders/{order}/commercial-documents/{kind}', [PosSalesController::class, 'document'])->whereNumber('order')->whereIn('kind', ['summary', 'payment-constancy'])->name('orders.commercial-documents.download');
         });
     });
