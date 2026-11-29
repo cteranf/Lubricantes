@@ -45,6 +45,20 @@ class PosCashSalesFrontendTest extends TestCase
         $this->assertStringContainsString('closing_reason', $sales);
     }
 
+    public function test_pos_draft_requests_use_the_canonical_buyer_object_payload(): void
+    {
+        $sales = file_get_contents(resource_path('js/views/PosSales.vue'));
+        $payload = file_get_contents(resource_path('js/utils/posSalePayload.mjs'));
+
+        $this->assertStringContainsString("import { buildPosSaleDraftPayload } from '@/utils/posSalePayload.mjs'", $sales);
+        $this->assertStringContainsString('return buildPosSaleDraftPayload({ items: cart.value, buyer, receipt })', $sales);
+        $this->assertStringContainsString('api.put(`/pos/sales/${activeDraft.value.id}`, { ...body, version:', $sales);
+        $this->assertStringContainsString('api.post(`/pos/sessions/${session.value.id}/sales`, { ...body, idempotency_key:', $sales);
+        $this->assertStringContainsString("type: buyer?.type === 'identified' ? 'identified' : 'occasional'", $payload);
+        $this->assertStringContainsString('buyer: normalizePosBuyer(buyer)', $payload);
+        $this->assertStringContainsString('`/pos/sales/${activeDraft.value.id}/proformas`', $sales);
+    }
+
     public function test_register_admin_screen_uses_only_register_and_assignment_apis(): void
     {
         $registers = file_get_contents(resource_path('js/views/admin/PosRegisters.vue'));

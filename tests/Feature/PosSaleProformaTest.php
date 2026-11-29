@@ -24,6 +24,52 @@ class PosSaleProformaTest extends TestCase
 {
     use RefreshDatabase;
 
+    public function test_occasional_and_edited_buyer_payloads_can_be_saved_quoted_and_used_for_proformas(): void
+    {
+        [$cashier, $session, $product] = $this->cashierSession();
+        Sanctum::actingAs($cashier);
+
+        $baseInput = [
+            'idempotency_key' => (string) Str::uuid(),
+            'items' => [['product_id' => $product->id, 'quantity' => 1]],
+        ];
+        $emptyObject = $this->postJson("/api/v1/pos/sessions/{$session->id}/sales", [...$baseInput, 'buyer' => (object) []])
+            ->assertUnprocessable();
+        $this->assertNotEmpty($emptyObject->json('errors'), 'Laravel interpreta {} como un objeto sin los campos buyer requeridos.');
+        $this->postJson("/api/v1/pos/sessions/{$session->id}/sales", [...$baseInput, 'buyer' => null])
+            ->assertUnprocessable()->assertJsonValidationErrors('buyer');
+        $this->postJson("/api/v1/pos/sessions/{$session->id}/sales", [...$baseInput, 'buyer' => 'occasional'])
+            ->assertUnprocessable()->assertJsonValidationErrors('buyer');
+
+        $created = $this->postJson("/api/v1/pos/sessions/{$session->id}/sales", [
+            'idempotency_key' => (string) Str::uuid(),
+            'items' => [['product_id' => $product->id, 'quantity' => 1]],
+            'buyer' => ['type' => 'occasional', 'name' => '', 'document_number' => '', 'phone' => '', 'email' => ''],
+        ])->assertCreated()->assertJsonPath('data.buyer.type', 'occasional')
+            ->assertJsonPath('data.quote.total', '10.00');
+
+        $draftId = (int) $created->json('data.id');
+        $recovered = $this->getJson("/api/v1/pos/sales/{$draftId}")->assertOk()
+            ->assertJsonPath('data.buyer.type', 'occasional');
+
+        $updated = $this->putJson("/api/v1/pos/sales/{$draftId}", [
+            'version' => $recovered->json('data.version'),
+            'items' => [['product_id' => $product->id, 'quantity' => 1]],
+            'buyer' => ['type' => 'identified', 'name' => 'Cliente QA', 'document_number' => '00004567', 'phone' => '999123456', 'email' => 'qa@example.test'],
+        ])->assertOk()->assertJsonPath('data.buyer.document_number', '00004567')
+            ->assertJsonPath('data.quote.total', '10.00');
+
+        $proforma = $this->postJson("/api/v1/pos/sales/{$draftId}/proformas", [
+            'version' => $updated->json('data.version'),
+            'quote_hash' => $updated->json('data.quote_hash'),
+            'idempotency_key' => (string) Str::uuid(),
+        ])->assertCreated()->assertJsonPath('data.snapshot.buyer.name', 'Cliente QA')
+            ->assertJsonPath('data.snapshot.buyer.document_number', '00004567');
+
+        $this->assertSame(0, Order::query()->count());
+        $this->assertSame(0, PaymentTransaction::query()->count());
+    }
+
     public function test_proformas_are_private_immutable_snapshots_and_do_not_charge_or_change_stock(): void
     {
         [$cashier, $session, $product, $balance] = $this->cashierSession();
