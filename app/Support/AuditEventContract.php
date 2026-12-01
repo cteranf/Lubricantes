@@ -48,6 +48,8 @@ final class AuditEventContract
 
     public const BUSINESS_PROFILE_UPDATED = 'business_profile.updated';
 
+    public const BUSINESS_TAX_PROFILE_VERSION_CREATED = 'business_tax_profile.version_created';
+
     public const ELECTRONIC_INVOICE_SETTINGS_UPDATED = 'electronic_invoice.settings_updated';
 
     public const ELECTRONIC_DOCUMENT_PREPARED = 'electronic_document.prepared';
@@ -116,6 +118,7 @@ final class AuditEventContract
         self::PRODUCT_REVIEW_SETTINGS_UPDATED,
         self::PRODUCT_REVIEW_REOPENED,
         self::BUSINESS_PROFILE_UPDATED,
+        self::BUSINESS_TAX_PROFILE_VERSION_CREATED,
         self::ELECTRONIC_INVOICE_SETTINGS_UPDATED,
         self::ELECTRONIC_DOCUMENT_PREPARED,
         self::ELECTRONIC_DOCUMENT_UPDATED,
@@ -131,7 +134,7 @@ final class AuditEventContract
 
     public const FAILURE_CODES = [self::FAILURE_INVALID_CREDENTIALS, self::FAILURE_ACCOUNT_INACTIVE, self::FAILURE_PROTECTED_ACCESS_DENIED, self::FAILURE_EMAIL_VERIFICATION_REQUIRED];
 
-    public const AUDITABLE_TYPES = ['user', 'order', 'product', 'category', 'brand', 'branch', 'warehouse', 'payment_setting', 'payment_receiving_account', 'product_review_setting', 'business_profile', 'electronic_invoice_settings', 'electronic_document'];
+    public const AUDITABLE_TYPES = ['user', 'order', 'product', 'category', 'brand', 'branch', 'warehouse', 'payment_setting', 'payment_receiving_account', 'product_review_setting', 'business_profile', 'business_tax_profile', 'electronic_invoice_settings', 'electronic_document'];
 
     public const SPECIALIZED_LOG_TYPES = [
         'contact_inquiry_histories', 'inventory_movements', 'inventory_reservations',
@@ -150,7 +153,7 @@ final class AuditEventContract
             self::USER_CREATED, self::USER_UPDATED, self::USER_ROLE_CHANGED,
             self::USER_STATUS_CHANGED, self::USER_PASSWORD_CHANGED, self::USER_PASSWORD_RESET => self::CATEGORY_USER_SECURITY,
             self::EMAIL_VERIFICATION_SENT, self::EMAIL_VERIFICATION_COMPLETED, self::EMAIL_VERIFICATION_RESEND_REQUESTED => self::CATEGORY_USER_SECURITY,
-            self::PRODUCT_REVIEW_PUBLISHED, self::PRODUCT_REVIEW_REJECTED, self::PRODUCT_REVIEW_HIDDEN, self::PRODUCT_REVIEW_SETTINGS_UPDATED, self::PRODUCT_REVIEW_REOPENED, self::BUSINESS_PROFILE_UPDATED, self::ELECTRONIC_INVOICE_SETTINGS_UPDATED, self::ELECTRONIC_DOCUMENT_PREPARED, self::ELECTRONIC_DOCUMENT_UPDATED => self::CATEGORY_SYSTEM,
+            self::PRODUCT_REVIEW_PUBLISHED, self::PRODUCT_REVIEW_REJECTED, self::PRODUCT_REVIEW_HIDDEN, self::PRODUCT_REVIEW_SETTINGS_UPDATED, self::PRODUCT_REVIEW_REOPENED, self::BUSINESS_PROFILE_UPDATED, self::BUSINESS_TAX_PROFILE_VERSION_CREATED, self::ELECTRONIC_INVOICE_SETTINGS_UPDATED, self::ELECTRONIC_DOCUMENT_PREPARED, self::ELECTRONIC_DOCUMENT_UPDATED => self::CATEGORY_SYSTEM,
             self::SYSTEM_COMMAND_COMPLETED => self::CATEGORY_SYSTEM,
             default => throw new InvalidArgumentException('La acción de auditoría no está permitida.'),
         };
@@ -201,6 +204,7 @@ final class AuditEventContract
             self::SYSTEM_COMMAND_COMPLETED => ['command_name'],
             self::PRODUCT_REVIEW_PUBLISHED, self::PRODUCT_REVIEW_REJECTED, self::PRODUCT_REVIEW_HIDDEN, self::PRODUCT_REVIEW_REOPENED => ['review_id', 'from_status', 'to_status'],
             self::PRODUCT_REVIEW_SETTINGS_UPDATED, self::BUSINESS_PROFILE_UPDATED, self::ELECTRONIC_INVOICE_SETTINGS_UPDATED, self::ELECTRONIC_DOCUMENT_PREPARED, self::ELECTRONIC_DOCUMENT_UPDATED => ['changed_fields'],
+            self::BUSINESS_TAX_PROFILE_VERSION_CREATED => ['version', 'event_type', 'regime_code', 'effective_from', 'reason_code'],
             self::AUDIT_LOGS_VIEWED => ['scope', 'page', 'per_page'],
             self::AUDIT_LOG_VIEWED => ['scope', 'audit_log_id'],
             default => [],

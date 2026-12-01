@@ -1,0 +1,213 @@
+# Perfiles tributarios y servicios — diseño técnico
+
+**Estado:** Etapa 1 implementada en `feature/business-tax-profiles`; las etapas de servicios, ventas mixtas y orden de trabajo siguen siendo propuestas. La validación funcional SQLite y MySQL/InnoDB se registra al final de la sección 4. La revisión visual QA fue parcial en un viewport aproximado de 700 px; escritorio ancho y teléfono quedan pendientes porque el control de viewport no estuvo disponible.
+**Fuentes SUNAT consultadas:** 2026-12-01.
+**Modelo:** una instalación representa un negocio vendedor. No se propone multitenencia.
+
+Este diseño separa hechos del código, resúmenes de orientación oficial y decisiones pendientes. No determina la elegibilidad de ningún contribuyente ni constituye asesoría contable.
+
+## 1. Diagnóstico vigente
+
+### Configuración y cálculo
+
+- BusinessProfile (app/Models/BusinessProfile.php) es un perfil singleton del vendedor: nombre comercial/legal, identificación, dirección, contacto y opciones boleta/factura. BusinessProfileService (app/Services/BusinessProfileService.php) gestiona su persistencia. No hay régimen ni vigencias históricas.
+- BusinessTaxConfiguration (app/Models/BusinessTaxConfiguration.php) es otro singleton; guarda tasas IGV/IPM en puntos base, fecha efectiva, precio con impuesto, tratamiento de envío, versión y estado configurado. La migración es database/migrations/2026_11_19_071100_create_business_tax_configurations_table.php. No es una declaración del régimen ni un motor de impuesto a la renta.
+- La configuración se expone en las rutas administrativas GET/PUT /api/v1/admin/electronic-invoicing/tax-configuration mediante BusinessTaxConfigurationController; es configuración de tasas y no un punto válido para guardar silenciosamente la historia del régimen.
+- OrderTaxCalculationService (app/Services/OrderTaxCalculationService.php) admite afectaciones por línea 10 (gravada onerosa), 20 (exonerada onerosa) y 30 (inafecta onerosa). Para gravadas aplica la tasa configurada y produce snapshots de línea/totales. Ante datos incompletos usa pending_configuration o review_required; no calcula renta, cuota NRUS, libros ni declaraciones.
+- products.tax_affectation es nullable y se asigna explícitamente. No hay asignación automática durante la migración.
+- Order y OrderItem guardan snapshots tributarios nullable y versión del cálculo según database/migrations/2026_11_19_071110_add_tax_snapshots_to_orders_and_order_items.php. Pedidos históricos sin snapshot no se reinterpretan.
+- OrderController y ProductPricingService cotizan en servidor con precio/promoción actuales y guardan precios regular/aplicado, cantidad, descuento/promoción y afectación histórica. El motor marca pendiente descuentos globales y algunos tratamientos de envío; no se deben alterar al incorporar régimen.
+- CheckoutTaxQuoteService firma una cotización temporal y CheckoutPriceConfirmationService controla cambios; deben incorporar cualquier versión tributaria al fingerprint para impedir confirmar una cotización hecha con otro perfil. InventoryService e InventoryBalanceLockService conservan el orden común de locks y las reservas; el catálogo de servicios no debe introducir locks de saldo innecesarios. PaymentProcessingService y OrderPaymentService siguen siendo los responsables de los contratos de pago.
+- ElectronicDocumentService prepara documentos a partir del snapshot del pedido, la solicitud del comprador y el BusinessProfile consultado al preparar. Hoy no captura régimen ni versión de perfil tributario. Readiness actual valida cálculo, datos y tipo documental; no determina elegibilidad del vendedor por régimen.
+- El perfil técnico de facturación (ambiente, conexión, certificado, XSD, series/colas) y el switch comercial son independientes de un perfil legal/tributario. La emisión electrónica sigue su propia habilitación y bloqueos actuales.
+
+### Catálogo, venta e inventario
+
+- Product contiene producto físico, precio y afectación. ProductPromotion y ProductPricingService resuelven promociones temporales.
+- PosSaleService construye borradores versionados y confirma pedido, pago, caja e inventario atómicamente. Las líneas y cotizaciones parten de product_id; la disponibilidad usa saldo físico menos reservas y la confirmación descuenta stock. POS_DISENO_TECNICO.md documenta los contratos y límites actuales.
+- PosSaleProforma guarda snapshot inmutable de una cotización; generar/imprimir no cobra ni reserva. CommercialOrderPdfService produce resumen y constancia privada; ambos son documentos comerciales, no fiscales.
+- No se encontró catálogo de servicios ni orden de trabajo. order_items.product_id es nullable por compatibilidad con productos eliminados (ON DELETE SET NULL), no por soporte de servicios. Checkout, POS, reservas, picking/packing, tracking y reportes todavía presuponen producto/almacén en numerosos caminos.
+- El acceso se aplica en backend por roles y asignaciones. Admin, Facturación, Tesorería y cajero POS no son permisos intercambiables.
+
+**Integraciones futuras:** perfil y readiness documental; cálculo/snapshots por tipo de línea; pedidos y POS; proformas/PDFs; stock exclusivamente en bienes; permisos y orden de trabajo. Cada contrato se debe ampliar conservando los consumidores históricos de productos.
+
+## 2. Matriz de regímenes
+
+Resumen de restricciones SUNAT publicado/consultado el 2026-12-01. Topes, actividades y condiciones deben revalidarse contra la norma vigente y la situación del negocio justo antes de codificar. Una opción de formulario no valida elegibilidad.
+
+| Régimen | Restricciones relevantes | Documentos permitidos | Cálculo/presentación | Límite propuesto y certeza |
+|---|---|---|---|---|
+| **NRUS** | Orientado a persona natural o sucesión indivisa con negocio y consumidor final/oficio. SUNAT publica topes de ingresos brutos y compras de S/ 96 000 anuales o S/ 8 000 mensuales, una unidad de explotación y activos fijos hasta S/ 70 000, sujeto a exclusiones. Una unidad puede comprender local, almacén u oficina: revisar negocios con varias sedes/almacenes. | Boleta y ticket; no factura ni comprobante que dé crédito fiscal. | Cuota simplificada según categoría/ingresos y compras. No presentar el desglose IGV regular actual como impuesto de renta ni inferir afectaciones de producto del régimen. | Si se confirma NRUS, bloquear solicitud/emisión de factura. No hay cálculo NRUS en el producto. Elegibilidad depende de persona, unidades, operaciones, topes y actividades. [SUNAT NRUS](https://orientacion.sunat.gob.pe/nuevo-regimen-unico-simplificado-nuevo-rus), [comparativa y una unidad](https://emprender.sunat.gob.pe/ruc/regimenes-tributarios-mype/regimenes-tributarios), [condiciones y límites](https://orientacion.sunat.gob.pe/sites/default/files/inline-files/Nuevo_rus_carpeta_V2.pdf#page=3). |
+| **RER** | Personas naturales/jurídicas que cumplan requisitos. SUNAT publica ingresos netos y compras hasta S/ 525 000, activos fijos hasta S/ 126 000 (exclusiones legales) y máximo 10 trabajadores por turno cuando aplique. SUNAT excluye la comercialización de combustibles líquidos y otros productos derivados de hidrocarburos **de acuerdo con el reglamento sectorial**. El reglamento define ciertos derivados no destinados a generar energía y comercializados a granel, incluyendo lubricantes, y delimita actores/actividades del subsector. La fuente no permite concluir que toda venta minorista de lubricantes envasados ni todo “lubricentro” cae automáticamente en esa exclusión. Deben verificarse producto, venta a granel o envasada, actividad efectiva y papel/registro sectorial del negocio, con contador/SUNAT. | Facturas, boletas y otros permitidos. | Renta RER mensual separada del IGV. Para operaciones gravadas IGV, SUNAT indica que en 2026 la tasa total es 18%: 15.5% IGV + 2.5% IPM. La tasa de renta no es un recargo por línea. | No calcular renta ni decidir elegibilidad automáticamente. El registro del régimen será una declaración pendiente de revisión, no aprobación. Afectación de cada bien/servicio se define separadamente. [Actividades excluidas del RER](https://orientacion.sunat.gob.pe/2937-empresas-no-comprendidas-en-el-regimen-especial), [reglamento y alcance sectorial](https://www.gob.pe/institucion/minem/normas-legales/178105-0045-2001-mem), [definición sectorial de derivados a granel, incluidos lubricantes](https://www.osinergmin.gob.pe/seccion/centro_documental/hidrocarburos/SCOP/SCOP-DOCS/Archivos-SCOP/DS-045-2001-EM.pdf#page=6), [límites y condiciones RER](https://orientacion.sunat.gob.pe/sites/default/files/inline-files/RegimenEspecial_renta.pdf#page=4), [impuestos RER](https://orientacion.sunat.gob.pe/2945-calculo-del-monto-a-pagar-en-el-regimen-especial). |
+| **RMT** | Personas naturales/jurídicas dentro del límite de 1 700 UIT de ingresos netos y fuera de exclusiones: entre otras, superar el límite, vinculación cuyos ingresos conjuntos superen el tope o establecimiento permanente de empresa extranjera. Al superar límites hay reglas para pasar a Régimen General. | Boletas, facturas y otros documentos permitidos, sujeto a obligación/condiciones de emisión electrónica. | IGV por naturaleza/afectación de operación. Renta tiene pagos a cuenta y determinación anual: SUNAT publica 1% hasta 300 UIT y coeficiente o 1.5% en el tramo superior bajo condiciones; no es una tasa de línea de venta. | La app no calcula renta ni valida ingresos/vinculaciones. RMT no es REMYPE: este último es un registro laboral del MTPE. [SUNAT RMT](https://emprender.sunat.gob.pe/ruc/regimenes-tributarios-mype/regimen-mype-tributario), [exclusiones](https://orientacion.sunat.gob.pe/6826-02-personas-no-comprendidas), [impuestos](https://orientacion.sunat.gob.pe/6829-05-impuestos-a-pagar), [MTPE REMYPE](https://www.gob.pe/279-registro-de-la-micro-y-pequena-empresa-remype). |
+| **Régimen General** | Rentas empresariales de tercera categoría; sin los límites de ingresos/actividad propios de NRUS, RER o RMT, sin perjuicio de obligaciones sectoriales y especiales. | Todo tipo permitido por norma; siguen aplicando las obligaciones y condiciones de emisión electrónica. | Renta se calcula según reglas de renta anual/pagos a cuenta; no se asigna por producto. IGV tiene reglas propias. En 2026, 18% total (15.5% IGV + 2.5% IPM). | No equivale a contabilidad completa en la aplicación. No se calculan impuesto anual, crédito fiscal, libros, retenciones/percepciones, detracciones ni ISC. [SUNAT Régimen General](https://orientacion.sunat.gob.pe/concepto-del-impuesto-a-la-renta-regimen-general), [tasa IGV/IPM](https://orientacion.sunat.gob.pe/3053-concepto-tasa-y-operaciones-gravadas-igv-empresas), [base imponible](https://orientacion.sunat.gob.pe/3109-05-calculo-del-impuesto). |
+
+### Reglas transversales verificables y límites
+
+- El régimen de renta no determina por sí mismo la afectación IGV de cada producto, servicio o naturaleza de operación. Los códigos 10/20/30 vigentes son el vocabulario parcial del motor, no prueba de una calificación legal definitiva.
+- SUNAT describe como base el valor de venta del bien y la retribución total por el servicio, incluyendo cargos y servicios complementarios en las condiciones indicadas. La operación mixta con envío ya puede quedar review_required; preservar esa guarda.
+- Precios promocionales guardados son importes aplicados y el ahorro no se vuelve a restar. Esto no define el tratamiento documental de descuentos globales, bonificaciones, regalos o servicios gratis.
+- La orientación SUNAT sobre servicios gratuitos trata beneficios concretos para donaciones a entidades calificadas; no valida automáticamente cortesías comerciales. Mantener emisión bloqueada hasta decidir el caso. [Base de IGV](https://orientacion.sunat.gob.pe/3109-05-calculo-del-impuesto), [servicios gratuitos en supuestos específicos](https://orientacion.sunat.gob.pe/6878-04-3-tratamiento-de-las-donaciones-de-bienes-y-prestacion-de-servicios-gratuitos-respecto-del-impuesto-general-a-las-ventas-e-impuesto-selectivo-al-consumo).
+
+## 3. Separación de conceptos
+
+| Capa | Contenido | Almacenamiento/uso propuesto |
+|---|---|---|
+| Régimen del vendedor | NRUS/RER/RMT/General vigente por periodo. | Perfil histórico del negocio; guardas de tipo documental y readiness. |
+| Clasificación de producto/servicio | Afectación sustentada para cada línea. | Catálogo y snapshot inmutable por venta; no se deduce del régimen. |
+| Naturaleza de operación | Onerosa, descuento, paquete, bonificación, gratuita, consumo interno. | Tipo explícito por línea/operación con reglas separadas. |
+| Comprador y solicitud | Identidad/receptor, boleta/factura solicitada, dirección/contacto. | Snapshot del pedido y del documento. No es el régimen del comprador. |
+| Emisión técnica | Switch, certificado, XSD, ambiente, serie, colas/conexión. | Configuración técnica separada y permisos específicos; no acredita situación tributaria ni aceptación SUNAT. |
+
+## 4. Etapa 1: perfil tributario declarado del negocio
+
+**Alcance implementado de Etapa 1:** administrar qué régimen declara el negocio, desde cuándo se declara y quién/cuándo registró el cambio. La etapa no certifica elegibilidad, no recalcula impuestos ni incorpora reglas fiscales nuevas a ventas o emisión.
+
+### 4.1 Estados y responsabilidades separados
+
+El panel y el API deben distinguir explícitamente:
+
+1. **Perfil declarado:** uno de `nrus`, `rer`, `rmt` o `general`, acompañado de fecha efectiva, versión y actor. Significa “dato ingresado por un administrador”, no “régimen confirmado por SUNAT”.
+2. **Elegibilidad:** estado inicial y permanente de etapa 1 `pending_review`. No ofrecer un botón “validar”, no convertir la selección en una aprobación y no bloquear el flujo comercial existente. La revisión posterior requerirá una fuente y un responsable autorizados que hoy no están definidos.
+3. **Capacidad implementada:** lista de funciones verificables por código y configuración, no derivada del régimen. En esta etapa se muestra que el perfil no habilita nuevas capacidades. Cálculo IGV, clasificación por línea, solicitudes documentales y emisión electrónica siguen sus contratos actuales y bloqueos actuales; escoger NRUS/RER/RMT/General no los activa, desactiva ni modifica.
+
+No inferir régimen a partir del RUC, nombre, CIIU, productos, ubicación, `BusinessProfile`, tasa IGV, ni tipo de boleta/factura solicitado. No asignar régimen por defecto en instalaciones actuales o nuevas.
+
+### 4.2 Almacenamiento implementado
+
+El modelo queda independiente de `business_tax_configurations`, que representa tasas/condiciones del cálculo y no el régimen del contribuyente. La migración `database/migrations/2026_12_01_000000_create_business_tax_profile_versions_tables.php` crea dos tablas:
+
+- `business_tax_profile_controls`: fila singleton técnica (clave fija, `current_version`, timestamps) usada como mutex transaccional y control optimista. Crear esa fila no equivale a crear/declarar un perfil.
+- `business_tax_profile_versions`: `id`, `version` (única), `action` (`declared` o `withdrawn`), `regime_code` nullable y restringido al vocabulario de cuatro regímenes, `effective_from` DATE, `reason_code`, `actor_id` FK a users con borrado restringido, `recorded_at` timestamp, `idempotency_key` única, `request_hash` y timestamps. Para `withdrawn`, `regime_code` es null y `reason_code` es `withdrawal`; para `declared`, el régimen es obligatorio y no se acepta ese motivo. MySQL usa CHECK y SQLite triggers equivalentes. No se almacenan Clave SOL, certificados, credenciales ni datos de terceros.
+
+Las versiones son append-only. La vigencia termina en la fecha efectiva del siguiente evento. Para resolver el perfil en una fecha local `D`, elegir entre las filas con `effective_from <= D` la de mayor `effective_from` y, si hay varias en esa fecha, la de mayor `version`; `withdrawn` produce “sin perfil” desde esa fecha. Las filas reemplazadas el mismo día se conservan en historial y tienen intervalo efectivo de duración cero; las ventanas efectivas no se solapan. `effective_until` puede exponerse calculado como la próxima fecha distinta, sin actualizar versiones anteriores.
+
+Los cambios se ejecutan en una transacción: bloquear la fila singleton de control, buscar primero una clave de idempotencia ya registrada (misma huella devuelve el mismo resultado; huella distinta devuelve conflicto), comparar `expected_version`, validar el evento contra la línea de tiempo, insertar versión siguiente, avanzar `current_version` y registrar auditoría. Índice/unique de `version` y de `idempotency_key`, junto con el bloqueo de fila, serializan escritores MySQL/InnoDB; las restricciones únicas son la última defensa ante carrera. En SQLite se prueba el contrato funcional; la garantía concurrente se debe probar también en MySQL/InnoDB con conexiones distintas. Un `expected_version` obsoleto responde conflicto 409 y no deja evento parcial.
+
+### 4.3 Fechas, solapamientos y correcciones
+
+- `effective_from` es una fecha civil `Y-m-d`, no una hora. La fecha de hoy y las presentaciones se interpretan en la zona de negocio que el sistema ya expone como `config('app.timezone')`; `recorded_at` sigue la precisión y normalización temporal del contrato actual de auditoría.
+- La primera declaración puede llevar la fecha real de inicio indicada por el administrador, incluso anterior al alta del perfil. Es una declaración histórica, queda `pending_review` y no se usa para modificar ventas, proformas o documentos previos.
+- Después de la primera declaración, las nuevas versiones solo pueden ser efectivas desde hoy local o una fecha futura; no pueden tener una fecha anterior al último evento. No permitir insertar eventos retroactivos “entre” versiones existentes desde este formulario. Una corrección prospectiva conserva la declaración equivocada y su auditoría.
+- Se permite programar cambios futuros. Una corrección adicional en la misma fecha se admite solo con `expected_version` vigente; la versión superior de ese día es efectiva y la anterior se conserva como evento supersedido de duración cero. Mostrar fecha inicial, próxima fecha efectiva y estado (vigente, programado, supersedido o retirado).
+- `withdrawn` permite registrar que desde determinada fecha no existe declaración vigente; no borra historia. No usar “desactivar” como si el contribuyente hubiera cambiado de régimen sin una fecha declarada.
+- Si la zona de negocio o configuración temporal falta, el API devuelve bloqueo de configuración y no persiste fechas ambiguas; no asumir silenciosamente UTC como zona comercial.
+
+### 4.4 Acceso, API, auditoría y pantalla implementados
+
+- `GET /api/v1/admin/business-tax-profile` y `POST /api/v1/admin/business-tax-profile/versions` están bajo `auth:sanctum`, `active_user` e `is_admin`. La lectura devuelve perfil/evento efectivo, próximo evento e historial paginado; la escritura crea una versión y requiere `expected_version` y `idempotency_key`. No hay endpoint público ni consumo desde checkout/POS.
+- La tarjeta “Régimen tributario declarado” está integrada en `resources/js/views/admin/BusinessProfile.vue`, separada de cálculo tributario y de los controles técnicos de emisión. Incluye declaración inicial, cambio, retiro, vigencia, motivo, historial y estados de carga/error/conflicto. Un 409 conserva el formulario y permite recargar la versión vigente antes de volver a enviar.
+- `AuditEventContract` incorpora `business_tax_profile.version_created`, tipo auditable `business_tax_profile` y allowlist de versión, tipo de evento, régimen, fecha efectiva y motivo. El evento se registra dentro de la misma transacción; un fallo de auditoría revierte la nueva versión. Actor, fecha registrada, versión y datos de la declaración también permanecen en el historial append-only.
+- El API expone de forma separada `declaration_status`, `eligibility_status` y `capabilities`; las capacidades de evaluación, cambio del cálculo y habilitación de emisión permanecen en `false`. No hay transición de revisión/aprobación.
+
+### 4.5 Instalaciones existentes y compatibilidad comercial
+
+Una instalación actual empieza con control técnico de versión 0 y **sin perfil**. No se crea una fila de régimen por seeder ni se infiere NRUS, General, RMT o RER. La interfaz muestra “Sin perfil declarado” y “Elegibilidad pendiente de revisión”. El administrador puede registrar la situación real y su fecha, pero la aplicación no la certifica.
+
+La etapa 1 no toca `BusinessTaxConfiguration`, `products.tax_affectation`, `orders`, `order_items`, proformas ni documentos electrónicos; no recalcula ni modifica snapshots. Checkout/POS continúan con el cálculo y los bloqueos fiscales que ya tienen, aunque falte perfil o haya una declaración pendiente. La selección no altera `requested_receipt_type`, readiness, `ELECTRONIC_INVOICING_ENABLED`, conexión, certificado, XSD, colas ni transporte.
+
+La integración posterior con ventas deberá ser explícita: agregar a cada pedido nuevo una FK nullable a `business_tax_profile_versions` y un snapshot JSON de los datos declarados consumidos (versión, código, fecha efectiva, acción y estado de revisión), tomado dentro de la transacción de creación con la fecha local de venta. Proformas congelarán la referencia/snapshot de su cotización; documentos electrónicos copiarán la referencia/snapshot guardados del pedido, nunca leerán el perfil vigente para reconstruir historia. Pedidos, proformas y documentos existentes quedan null y se siguen mostrando conforme a sus snapshots actuales; no habrá backfill ni reinterpretación. Esta asociación no forma parte de etapa 1.
+
+### 4.6 Criterios y validación de Etapa 1
+
+1. Instalación nueva y actualizada sin declaración responde `unconfigured`; no se asigna un régimen automáticamente y checkout/POS mantienen el comportamiento actual.
+2. Solo administrador activo puede leer/escribir; clientes, Tesorería, Facturación, usuarios inactivos y solicitudes anónimas no pueden leer historial privado ni crear versiones. La UI no se considera frontera de autorización.
+3. Registrar cada uno de los cuatro códigos crea una versión declarada `pending_review`; no se alteran tasas, switches, solicitudes de comprobante, readiness ni capacidades fiscales.
+4. Resolver para antes de la primera fecha, dentro de una fecha vigente, en fecha de cambio, en fecha futura y luego de `withdrawn` produce el resultado documentado. Un cambio futuro no reemplaza el perfil vigente antes de su fecha.
+5. La primera fecha histórica es aceptada y etiquetada como declarada/no revisada sin reescrituras; cambios posteriores anteriores al último evento se rechazan, mientras correcciones en la misma fecha y cambios futuros siguen la regla de versionado. Fechas se interpretan en zona de negocio configurada.
+6. Dos versiones con fechas distintas no se solapan; la unicidad, orden por `version`, 409 obsoleto y clave idempotente resisten doble clic, reintento tras respuesta perdida y dos conexiones MySQL concurrentes sin versiones duplicadas ni audit logs huérfanos.
+7. La prueba de auditoría confirma actor, acción, fecha efectiva, régimen y versión con metadata allowlisted; falla de auditoría revierte el cambio; no aparecen secretos/payloads completos.
+8. Crear/corregir/retirar el perfil no cambia filas ni snapshots de pedidos, proformas, líneas, pagos, inventario o documentos electrónicos, tampoco los importes de checkout/POS; ejecutar una muestra antes/después verifica igualdad de valores persistidos.
+9. Migración de ida/vuelta en SQLite aislado y MySQL/InnoDB desechable conserva todos los pedidos, importes, perfiles comerciales y configuración de tasas anteriores. Rollback debe conservar o bloquearse ante versiones declaradas, nunca borrar historia en silencio.
+10. La interfaz diferencia declaración, revisión pendiente y capacidades existentes; maneja carga, vacío, errores de validación, conflicto y programación futura, en escritorio y móvil.
+
+**Resultado de implementación:** las pruebas de la etapa cubren permisos, declaración sin habilitación fiscal, fechas efectivas, cambios programados y el mismo día, retiro, paginación, validación, idempotencia, versión obsoleta, auditoría atómica y protección de rollback. La prueba MySQL/InnoDB usa dos procesos y conexiones independientes, verifica el bloqueo concurrente sobre la fila singleton, un resultado 201 y un conflicto 409, una única versión/auditoría y rollback/reaplicación. En SQLite y MySQL el rollback de la migración se bloquea cuando existe historial.
+
+Validación de código realizada: `BusinessTaxProfileTest.php`, `BusinessProfileTest.php` y `BusinessProfileFrontendTest.php` pasaron en conjunto (18 pruebas; 206 assertions tras incluir la prueba contractual de confirmación); después de localizar el mensaje de régimen obligatorio en inglés, se añadió su localización y regresión: la ejecución final de `BusinessTaxProfileTest.php` pasó (6 pruebas; 70 assertions). `BusinessTaxProfileMySqlConcurrencyTest.php` pasó en MySQL 8.4.3/InnoDB (1 prueba, 28 assertions). Los resultados describen estas ejecuciones, no una instalación desplegada. En QA sintético, conectado a `lubristore_business_tax_profiles_test`, se observó el estado sin perfil vigente, una declaración QA, elegibilidad pendiente y ausencia de capacidades fiscales habilitadas. La sesión final fue `http://127.0.0.1:8033/admin/business-profile`: se revisaron formulario, mensajes, historial de 11 versiones sintéticas, paginación (ambas páginas), confirmaciones de corrección y retiro, y cancelación sin mutación. El error de régimen requerido se verificó en español; la corrección no creó una versión y la cancelación conservó los valores visibles. La vista estaba disponible a aproximadamente 700 px. No se pudo controlar el viewport a 1280 px ni 390 px, así que la revisión exacta de escritorio ancho y teléfono sigue pendiente; no se afirma que esos tamaños hayan pasado.
+
+**Decisiones operativas para uso posterior:** un administrador del negocio debe aportar el régimen declarado y su fecha real; la aplicación no lo infiere. La autoridad y evidencia de una revisión contable, y cualquier transición fuera de `pending_review`, no están definidas y quedan fuera de Etapa 1. La implementación guarda declaraciones; no constituye soporte tributario completo.
+
+### 4.7 Integración con ventas (fase posterior, no etapa 1)
+
+Cada pedido futuro debe congelar versión de perfil/régimen y fecha efectiva junto con identidad de vendedor, clasificación/naturaleza por línea, precios, descuentos, tasas, bases, impuestos, envío, moneda y versión del cálculo. Un documento electrónico debe copiar el snapshot de vendedor y de líneas asociado al pedido, no consultar el perfil vigente actual para reconstruir una venta antigua. Las correcciones documentales preservan versionado y auditoría. La referencia nullable conserva compatibilidad de históricos; no asignarles retrospectivamente una versión.
+
+## 5. Catálogo de servicios y materiales
+
+Proponer catálogo services: código único, nombre, descripción, precio, moneda, duración estimada opcional, estado, clasificación tributaria aprobada y timestamps. Sin existencias, almacén, SKU físico ni reservas. Promociones de servicios requieren una regla explícita compatible; no copiar automáticamente promociones de producto.
+
+Materiales deben tener una sola vía de consumo:
+
+1. Si se venden al cliente, son líneas producto normales y el pedido/POS descuenta stock una vez. La orden de trabajo solo referencia esas líneas.
+2. Si son consumo interno, registrar movimiento específico e idempotente ligado a work order, sin segundo movimiento de venta.
+3. Si se entregan incluidos/gratis, no fingir consumo interno: definir si es bien bonificado, paquete o línea con precio asignado y aprobar su tratamiento fiscal y de inventario.
+
+## 6. Venta de servicio y modelo de líneas
+
+Permitir en una fase posterior servicio independiente y líneas mixtas producto/servicio. Checkout/POS deben cotizar todo en backend; una línea servicio nunca crea reserva ni consume stock. Pagos, proformas y PDFs conservan sus contratos; la constancia requiere pago aprobado. Las proformas siguen siendo snapshots privados sin pago/stock.
+
+El esquema inicial de order_items.product_id es nullable solo para supervivencia al borrado del producto. El checkout exige items.*.product_id; POS normaliza IDs de producto, usa pricing de Product, obtiene balance físico/reservado y ejecuta InventoryService por todas sus líneas. Picking, tracking de reservas y reportes también esperan producto/almacén. Hay que adaptar cada consumidor antes de admitir servicio.
+
+Diseño recomendado: tipo discriminado line_type=product|service, product_id o service_id con XOR y FK; snapshot de nombre/código, unidad, cantidad, precio regular/aplicado, subtotal, descuentos/promoción, naturaleza y tributación. Mantener snapshots antiguos. OrderTaxCalculationService debe aceptar datos tributarios del snapshot sin requerir relación Product. Documentos electrónicos y PDFs leen snapshot de línea, no catálogo. Si el inventario de consumidores revela que ampliar OrderItem es demasiado invasivo, evaluar una tabla neutral de líneas; no mantener dos fuentes tributarias divergentes.
+
+## 7. Orden de trabajo
+
+Nueva entidad ligada a pedido y líneas de servicio, no un estado de pago/entrega: responsable autorizado, sede, vehículo opcional como snapshot mínimo, estados de ejecución y eventos auditables. Propuesta inicial de estados pending, assigned, in_progress, completed, canceled requiere aprobación del flujo operativo. Las transiciones verifican permiso/sede en backend. Completar trabajo no marca pago, y pagar no completa trabajo. Materiales internos enlazan a movimiento idempotente. Fuera de alcance: planillas, comisiones, agenda avanzada y turnos.
+
+## 8. Modalidades comerciales y bloqueos
+
+| Modalidad | Diferencia de datos | Regla de seguridad propuesta |
+|---|---|---|
+| Servicio cobrado | Precio/retribución acordada; operación onerosa. | Clasificación por servicio validada antes de producir desglose/emitir. |
+| Incluido en paquete | Paquete y regla explícita de asignación del precio conjunto. | No asumir precio cero; bloquear emisión hasta que contabilidad apruebe reparto y snapshots. |
+| Descuento | Precio de referencia, monto/regla y precio final separados. | No duplicar ahorro; descuentos globales siguen pendientes de asignación fiscal. |
+| Realmente gratuito | Naturaleza gratuita y motivo, valor referencial cuando corresponda, sin pago atribuido. | No codificar como precio 0 o descuento 100%; bloquear emisión hasta validar IGV, valor/leyenda y materiales. |
+
+Pendientes tributarios de emisión: servicios gratis/cortesías/garantía, paquetes mixtos, valor de materiales incluidos, bonificaciones, descuentos globales, promociones de servicios, asignación entre afectaciones, cargos de diagnóstico, anticipos y pagos parciales, detracciones/percepciones/retenciones/ISC. Conservar pedido y total comercial; representar el cálculo como pendiente/revisión, no como tasa cero.
+
+## 9. Plan de implementación y aceptación
+
+| Fase | Cambio propuesto | Migraciones posibles y pruebas clave |
+|---|---|---|
+| 0 Política | Aprobación del contador y negocio de actividad, régimen, servicios, materiales, descuentos/gratuidad y perfil faltante. | Ninguna. Matriz por caso y bloqueos explícitos. |
+| 1 Perfil | **Implementada en `feature/business-tax-profiles`:** declaración/versionado del régimen, vigencia, historial, permisos y auditoría. No conecta el régimen con readiness ni ventas. | Control singleton y eventos append-only de perfil. Sin columnas en orders en esta etapa. Pruebas SQLite y concurrencia MySQL/InnoDB indicadas en §4.6; revisión visual QA parcial a ~700 px, con escritorio ancho y teléfono pendientes por limitación de viewport. |
+| 2 Catálogo | CRUD de servicios con clasificación aprobada y búsquedas. | Tabla services, unique code e índices. Sin stock/reservas; roles y validación. |
+| 3 Líneas/cotización | Tipo producto/servicio, pricing, snapshots tributarios y mix en checkout. | FK nullable service, discriminator, constraint XOR. Regresión checkout/productos, ofertas, importes, stock/reservas sólo producto, historial null. |
+| 4 POS/proformas | Servicio en cotización POS, caja y snapshot de proforma; confirmación atómica. | Extender snapshots POS/proforma; rollback completo, idempotencia/respuesta perdida, reserva web y última unidad; proforma sin cobro/stock. |
+| 5 Orden de trabajo | Responsable, vehículo opcional, estados y auditoría. | Tablas work orders/events/consumos si se aprueba. Permisos por sede, transiciones, no acoplar pago, material una sola vez. |
+| 6 Documentos | PDF comercial generalizado y readiness electrónico por snapshot/régimen. | Extensión de snapshots si se requiere. PDFs históricos, roles/privacidad, pagos aprobados, perfil/régimen y bloqueos; emisión técnica continúa separada. |
+
+Regresiones transversales: checkout, ofertas, reservas/inventario, POS/caja, pagos/Tesorería, proformas, PDFs, snapshots y permisos. Usar SQLite aislado para lógica compatible y MySQL/InnoDB desechable con conexión efectiva verificada para locks, constraints y concurrencia. No ejecutar migraciones en base normal.
+
+## 10. Decisiones de fases posteriores (no bloquean etapa 1)
+
+Estas decisiones corresponden a la integración posterior del régimen con operaciones y a las fases de servicios, no a guardar una declaración versionada:
+
+1. Revisar con asesor el RUC, personalidad, CIIU principal/secundarios, productos y rol comercial regulado para establecer elegibilidad real, en especial cualquier posible exclusión RER; el nombre “lubricentro” no resuelve el análisis.
+2. Confirmar sedes, almacenes, oficinas y unidades de explotación al evaluar NRUS.
+3. Decidir en una fase posterior si la ausencia de perfil o `pending_review` bloquea ventas, solo documentos fiscales o ninguna operación comercial. Etapa 1 conserva el flujo actual.
+4. Definir obligación/tipos documentales por régimen, actividad y operación; la regla NRUS contra facturas se deberá integrar y probar antes de ofrecerla como control productivo.
+5. Aprobar clasificación legal por servicio/producto y evidencia/rol responsable.
+6. Aprobar asignación de precio en paquetes mixtos y tratamiento fiscal de descuentos/promociones.
+7. Definir incluido, cortesía, garantía, bonificación y gratuito, y naturaleza de materiales.
+8. Definir anticipos/pagos parciales de servicios y su interacción con orden de trabajo.
+9. Determinar campos mínimos del vehículo, privacidad/retención y roles que asignan/completan trabajos.
+10. Cualquier necesidad de corregir declaraciones con vigencia retroactiva requiere una decisión y control contable independiente; etapa 1 no la ofrece.
+11. Si el módulo exportará información para libros/declaraciones; calcular impuestos de venta no implica esas capacidades.
+
+## Fuentes oficiales consultadas
+
+Fecha de consulta: **2026-12-01**. Los límites y reglas deben contrastarse de nuevo con norma vigente al implementar.
+
+- [SUNAT Emprender — comparativa de regímenes](https://emprender.sunat.gob.pe/ruc/regimenes-tributarios-mype/regimenes-tributarios)
+- [SUNAT — concepto NRUS](https://orientacion.sunat.gob.pe/nuevo-regimen-unico-simplificado-nuevo-rus)
+- [SUNAT — condiciones, topes y exclusiones NRUS (PDF)](https://orientacion.sunat.gob.pe/sites/default/files/inline-files/Nuevo_rus_carpeta_V2.pdf#page=3)
+- [SUNAT — actividades excluidas RER](https://orientacion.sunat.gob.pe/2937-empresas-no-comprendidas-en-el-regimen-especial)
+- [SUNAT — límites e impuestos RER (PDF)](https://orientacion.sunat.gob.pe/sites/default/files/inline-files/RegimenEspecial_renta.pdf#page=4)
+- [SUNAT Emprender — RMT](https://emprender.sunat.gob.pe/ruc/regimenes-tributarios-mype/regimen-mype-tributario), [exclusiones](https://orientacion.sunat.gob.pe/6826-02-personas-no-comprendidas) y [pagos](https://orientacion.sunat.gob.pe/6829-05-impuestos-a-pagar)
+- [MTPE — REMYPE](https://www.gob.pe/279-registro-de-la-micro-y-pequena-empresa-remype), registro laboral distinto del régimen tributario RMT.
+- [SUNAT — Régimen General](https://orientacion.sunat.gob.pe/concepto-del-impuesto-a-la-renta-regimen-general)
+- [SUNAT — IGV/IPM por año](https://orientacion.sunat.gob.pe/3053-concepto-tasa-y-operaciones-gravadas-igv-empresas)
+- [SUNAT — base imponible IGV](https://orientacion.sunat.gob.pe/3109-05-calculo-del-impuesto)
+- [SUNAT — servicios gratuitos en supuestos específicos](https://orientacion.sunat.gob.pe/6878-04-3-tratamiento-de-las-donaciones-de-bienes-y-prestacion-de-servicios-gratuitos-respecto-del-impuesto-general-a-las-ventas-e-impuesto-selectivo-al-consumo)
+
+> El perfil futuro sería información declarada/versionada por el negocio y una entrada a reglas de elegibilidad; no sería certificación SUNAT ni asesoría tributaria.

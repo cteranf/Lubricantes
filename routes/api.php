@@ -5,6 +5,7 @@ use App\Http\Controllers\Api\V1\Admin\BranchController as AdminBranchController;
 use App\Http\Controllers\Api\V1\Admin\BrandController as AdminBrandController;
 use App\Http\Controllers\Api\V1\Admin\BusinessProfileController;
 use App\Http\Controllers\Api\V1\Admin\BusinessTaxConfigurationController;
+use App\Http\Controllers\Api\V1\Admin\BusinessTaxProfileController;
 use App\Http\Controllers\Api\V1\Admin\CategoryController as AdminCategoryController;
 use App\Http\Controllers\Api\V1\Admin\ContactInquiryController as AdminContactInquiryController;
 use App\Http\Controllers\Api\V1\Admin\DashboardController;
@@ -331,6 +332,8 @@ Route::prefix('v1')->group(function () {
             Route::put('/payment-settings', [PaymentSettingController::class, 'update'])->name('payment-settings.update');
             Route::get('/business-profile', [BusinessProfileController::class, 'show'])->name('business-profile.show');
             Route::put('/business-profile', [BusinessProfileController::class, 'update'])->name('business-profile.update');
+            Route::get('/business-tax-profile', [BusinessTaxProfileController::class, 'show'])->name('business-tax-profile.show');
+            Route::post('/business-tax-profile/versions', [BusinessTaxProfileController::class, 'store'])->name('business-tax-profile.versions.store');
             Route::get('/electronic-invoicing/settings', [ElectronicInvoiceSettingsController::class, 'show'])->name('electronic-invoicing.settings.show');
             Route::put('/electronic-invoicing/settings', [ElectronicInvoiceSettingsController::class, 'update'])->name('electronic-invoicing.settings.update');
             Route::put('/electronic-invoicing/series', [ElectronicInvoiceSettingsController::class, 'updateSeries'])->name('electronic-invoicing.series.update');

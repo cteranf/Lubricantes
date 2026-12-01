@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Support\AuditEventContract;
+use DateTimeImmutable;
 use InvalidArgumentException;
 
 class AuditSanitizer
@@ -106,6 +107,28 @@ class AuditSanitizer
             } elseif ($key === 'audit_log_id') {
                 if (! is_string($value) || preg_match('/\A[1-9][0-9]{0,19}\z/D', $value) !== 1) {
                     throw new InvalidArgumentException('La referencia de auditoría no es válida.');
+                }
+            } elseif ($key === 'version') {
+                if (! is_int($value) || $value < 1) {
+                    throw new InvalidArgumentException('La versión de auditoría no es válida.');
+                }
+            } elseif ($key === 'event_type') {
+                if (! is_string($value) || ! in_array($value, ['declared', 'withdrawn'], true)) {
+                    throw new InvalidArgumentException('La acción del perfil tributario no es válida.');
+                }
+            } elseif ($key === 'regime_code') {
+                if ($value !== null && (! is_string($value) || ! in_array($value, ['nrus', 'rer', 'rmt', 'general'], true))) {
+                    throw new InvalidArgumentException('El régimen tributario no es válido.');
+                }
+            } elseif ($key === 'effective_from') {
+                $date = is_string($value) ? DateTimeImmutable::createFromFormat('!Y-m-d', $value) : false;
+                $dateErrors = DateTimeImmutable::getLastErrors();
+                if (! is_string($value) || preg_match('/\A\d{4}-\d{2}-\d{2}\z/D', $value) !== 1 || $date === false || ($dateErrors !== false && ($dateErrors['warning_count'] > 0 || $dateErrors['error_count'] > 0)) || $date->format('Y-m-d') !== $value) {
+                    throw new InvalidArgumentException('La fecha efectiva de auditoría no es válida.');
+                }
+            } elseif ($key === 'reason_code') {
+                if (! is_string($value) || ! in_array($value, ['initial_declaration', 'regime_change', 'correction', 'withdrawal'], true)) {
+                    throw new InvalidArgumentException('El motivo de auditoría no es válido.');
                 }
             } elseif ($key === 'review_id') {
                 if (! is_string($value) || preg_match('/\A[1-9][0-9]{0,19}\z/D', $value) !== 1) {

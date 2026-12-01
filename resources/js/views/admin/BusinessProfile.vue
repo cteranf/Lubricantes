@@ -44,6 +44,107 @@
                     </div>
                 </section>
 
+                <section class="rounded-2xl border border-blue-200 bg-white p-5 shadow-sm sm:p-7" aria-labelledby="tax-regime-heading">
+                    <div class="mb-5 border-b border-slate-100 pb-4">
+                        <h2 id="tax-regime-heading" class="text-lg font-bold text-slate-900">Régimen tributario declarado</h2>
+                        <p class="mt-1 text-sm text-slate-600">Registra la declaración del negocio y su vigencia. La aplicación no verifica su elegibilidad tributaria.</p>
+                    </div>
+                    <p v-if="taxProfileMessage" class="mb-4 rounded-xl border border-green-200 bg-green-50 p-3 text-sm text-green-900" role="status">{{ taxProfileMessage }}</p>
+                    <div v-if="taxProfileError" class="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-900" role="alert">
+                        <p>{{ taxProfileError }}</p>
+                        <Button type="button" class="mt-3" label="Reintentar" severity="secondary" outlined :disabled="taxProfileSaving" @click="loadTaxProfile()" />
+                    </div>
+                    <div v-else-if="taxProfileLoading" class="rounded-xl bg-slate-50 p-5 text-sm text-slate-600" role="status">Cargando perfil e historial…</div>
+                    <div v-else>
+                        <div class="rounded-xl border p-4" :class="taxProfile.effective_profile ? 'border-amber-200 bg-amber-50' : 'border-slate-200 bg-slate-50'" aria-live="polite">
+                            <template v-if="taxProfile.effective_profile">
+                                <p class="font-semibold text-slate-900">{{ regimeLabel(taxProfile.effective_profile.regime_code) }} · declarado desde {{ taxProfile.effective_profile.effective_from }}</p>
+                                <p class="mt-1 text-sm font-semibold text-amber-900">Elegibilidad pendiente de revisión contable.</p>
+                            </template>
+                            <template v-else>
+                                <p class="font-semibold text-slate-900">No existe un perfil tributario vigente.</p>
+                                <p v-if="taxProfile.upcoming_event" class="mt-1 text-sm text-slate-700">Hay un cambio programado para {{ taxProfile.upcoming_event.effective_from }}.</p>
+                                <p v-else class="mt-1 text-sm text-slate-700">No se asigna un régimen automáticamente a instalaciones existentes.</p>
+                            </template>
+                            <p class="mt-2 text-xs text-slate-700">Registrar un régimen no valida la elegibilidad, no cambia impuestos ni habilita boletas, facturas o emisión electrónica. Zona horaria para fechas: {{ taxProfile.business_timezone }}.</p>
+                        </div>
+
+                        <div class="mt-5 grid gap-4 sm:grid-cols-2">
+                            <div v-if="taxProfile.current_version > 0">
+                                <label for="tax-profile-action" class="mb-1.5 block text-sm font-semibold text-slate-700">Acción</label>
+                                <select id="tax-profile-action" v-model="taxProfileForm.action" class="form-control" :disabled="taxProfileSaving">
+                                    <option value="declared">Declarar o cambiar régimen</option>
+                                    <option value="withdrawn">Registrar retiro de la declaración</option>
+                                </select>
+                            </div>
+                            <div v-else>
+                                <label for="tax-profile-regime" class="mb-1.5 block text-sm font-semibold text-slate-700">Régimen declarado</label>
+                                <select id="tax-profile-regime" v-model="taxProfileForm.regime_code" class="form-control" :aria-invalid="Boolean(taxProfileFieldError('regime_code'))" :disabled="taxProfileSaving">
+                                    <option value="">Selecciona un régimen</option>
+                                    <option value="nrus">Nuevo RUS (NRUS)</option>
+                                    <option value="rer">Régimen Especial de Renta (RER)</option>
+                                    <option value="rmt">Régimen MYPE Tributario (RMT)</option>
+                                    <option value="general">Régimen General</option>
+                                </select>
+                                <p v-if="taxProfileFieldError('regime_code')" class="field-error">{{ taxProfileFieldError('regime_code') }}</p>
+                            </div>
+                            <div v-if="taxProfile.current_version > 0 && taxProfileForm.action === 'declared'">
+                                <label for="tax-profile-regime-change" class="mb-1.5 block text-sm font-semibold text-slate-700">Régimen declarado</label>
+                                <select id="tax-profile-regime-change" v-model="taxProfileForm.regime_code" class="form-control" :aria-invalid="Boolean(taxProfileFieldError('regime_code'))" :disabled="taxProfileSaving">
+                                    <option value="">Selecciona un régimen</option>
+                                    <option value="nrus">Nuevo RUS (NRUS)</option>
+                                    <option value="rer">Régimen Especial de Renta (RER)</option>
+                                    <option value="rmt">Régimen MYPE Tributario (RMT)</option>
+                                    <option value="general">Régimen General</option>
+                                </select>
+                                <p v-if="taxProfileFieldError('regime_code')" class="field-error">{{ taxProfileFieldError('regime_code') }}</p>
+                            </div>
+                            <div>
+                                <label for="tax-profile-effective-from" class="mb-1.5 block text-sm font-semibold text-slate-700">Fecha efectiva desde</label>
+                                <input id="tax-profile-effective-from" v-model="taxProfileForm.effective_from" type="date" class="form-control" :aria-invalid="Boolean(taxProfileFieldError('effective_from'))" :disabled="taxProfileSaving">
+                                <p class="mt-1 text-xs text-slate-500">Primera declaración: fecha real indicada por el negocio. Versiones posteriores: hoy o fecha futura, sin retroactividad.</p>
+                                <p v-if="taxProfileFieldError('effective_from')" class="field-error">{{ taxProfileFieldError('effective_from') }}</p>
+                            </div>
+                            <div v-if="taxProfile.current_version > 0">
+                                <label for="tax-profile-reason" class="mb-1.5 block text-sm font-semibold text-slate-700">Motivo del cambio</label>
+                                <select id="tax-profile-reason" v-model="taxProfileForm.reason_code" class="form-control" :disabled="taxProfileSaving">
+                                    <option v-if="taxProfileForm.action === 'withdrawn'" value="withdrawal">Retiro de declaración</option>
+                                    <template v-else>
+                                        <option value="regime_change">Cambio declarado</option>
+                                        <option value="correction">Corrección prospectiva</option>
+                                    </template>
+                                </select>
+                            </div>
+                        </div>
+                        <p v-if="taxProfileFormError" class="mt-3 text-sm text-red-700" role="alert">{{ taxProfileFormError }}</p>
+                        <div class="mt-4 flex flex-col gap-2 sm:flex-row sm:justify-end">
+                            <Button v-if="taxProfileConflict" type="button" label="Recargar versión vigente" severity="secondary" outlined :disabled="taxProfileSaving" @click="reloadTaxProfileAfterConflict" />
+                            <Button type="button" :label="taxProfileSaving ? 'Guardando…' : 'Registrar versión'" icon="pi pi-history" :loading="taxProfileSaving" :disabled="taxProfileSaving || taxProfileConfirmationPending || taxProfileLoading || Boolean(taxProfileError)" @click="saveTaxProfileVersion" />
+                        </div>
+
+                        <div class="mt-7 border-t border-slate-100 pt-5">
+                            <h3 class="font-semibold text-slate-900">Historial de declaraciones</h3>
+                            <p v-if="taxProfileHistory.total === 0" class="mt-2 text-sm text-slate-600">Todavía no hay versiones registradas.</p>
+                            <ol v-else class="mt-3 space-y-3">
+                                <li v-for="item in taxProfileHistory.data" :key="item.id" class="rounded-xl border border-slate-200 p-4">
+                                    <div class="flex flex-col gap-1 sm:flex-row sm:items-start sm:justify-between">
+                                        <p class="font-semibold text-slate-900">{{ item.action === 'withdrawn' ? 'Retiro de declaración' : regimeLabel(item.regime_code) }}</p>
+                                        <span class="w-fit rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700">{{ taxProfileStatusLabel(item.status) }}</span>
+                                    </div>
+                                    <p class="mt-1 text-sm text-slate-700">Efectiva desde {{ item.effective_from }}<span v-if="item.effective_until"> hasta {{ item.effective_until }}</span> · versión {{ item.version }}</p>
+                                    <p class="mt-1 text-xs text-slate-500">{{ reasonLabel(item.reason_code) }} · Registró {{ item.actor?.name ?? 'Usuario no disponible' }} · {{ formatAuditDate(item.recorded_at) }}</p>
+                                    <p v-if="item.eligibility_status === 'pending_review'" class="mt-1 text-xs font-medium text-amber-800">Elegibilidad pendiente de revisión</p>
+                                </li>
+                            </ol>
+                            <div v-if="taxProfileHistory.last_page > 1" class="mt-4 flex items-center justify-between gap-3">
+                                <Button type="button" label="Anterior" severity="secondary" outlined size="small" :disabled="taxProfileHistory.current_page <= 1 || taxProfileLoading" @click="loadTaxProfile(taxProfileHistory.current_page - 1, true)" />
+                                <span class="text-sm text-slate-600">Página {{ taxProfileHistory.current_page }} de {{ taxProfileHistory.last_page }}</span>
+                                <Button type="button" label="Siguiente" severity="secondary" outlined size="small" :disabled="taxProfileHistory.current_page >= taxProfileHistory.last_page || taxProfileLoading" @click="loadTaxProfile(taxProfileHistory.current_page + 1, true)" />
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
                 <section class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-7" aria-labelledby="contact-heading">
                     <div class="mb-5 border-b border-slate-100 pb-4">
                         <h2 id="contact-heading" class="text-lg font-bold text-slate-900">Dirección y contacto</h2>
@@ -118,6 +219,7 @@
 <script setup>
 import { computed, defineComponent, h, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import Button from 'primevue/button';
+import { useConfirm } from 'primevue/useconfirm';
 import { useToast } from 'primevue/usetoast';
 import AdminLayout from '@/layouts/AdminLayout.vue';
 import AdminPageHeader from '@/components/admin/AdminPageHeader.vue';
@@ -139,6 +241,7 @@ const FieldInput = defineComponent({
 
 const loading = ref(true);
 const saving = ref(false);
+const confirm = useConfirm();
 const toast = useToast();
 const loadError = ref('');
 const formError = ref('');
@@ -154,6 +257,18 @@ const localLogo = ref(null);
 const localObjectUrl = ref('');
 const removeLogo = ref(false);
 const previewUrl = computed(() => localObjectUrl.value || (removeLogo.value ? '' : form.logo_url) || '');
+const taxProfileLoading = ref(true);
+const taxProfileSaving = ref(false);
+const taxProfileConfirmationPending = ref(false);
+const taxProfileError = ref('');
+const taxProfileFormError = ref('');
+const taxProfileMessage = ref('');
+const taxProfileConflict = ref(false);
+const taxProfileFieldErrors = ref({});
+const taxProfile = reactive({ declaration_status: 'unconfigured', eligibility_status: 'not_assessed', effective_profile: null, effective_event: null, upcoming_event: null, current_version: 0, business_timezone: 'UTC', capabilities: {} });
+const taxProfileHistory = reactive({ data: [], current_page: 1, last_page: 1, per_page: 10, total: 0 });
+const taxProfileForm = reactive({ action: 'declared', regime_code: '', effective_from: '', reason_code: 'initial_declaration', expected_version: 0 });
+const taxProfileIdempotencyKey = ref(createIdempotencyKey());
 
 function setPayload(payload) {
     const data = payload?.data ?? {};
@@ -171,6 +286,128 @@ async function load() {
     try { setPayload((await api.get('/admin/business-profile')).data); }
     catch { loadError.value = 'Verifica tu conexión e inténtalo nuevamente.'; }
     finally { loading.value = false; }
+}
+function businessToday(timezone) {
+    const parts = new Intl.DateTimeFormat('en-CA', { timeZone: timezone || 'UTC', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date());
+    return `${parts.find(part => part.type === 'year')?.value}-${parts.find(part => part.type === 'month')?.value}-${parts.find(part => part.type === 'day')?.value}`;
+}
+function createIdempotencyKey() {
+    return globalThis.crypto?.randomUUID?.() ?? 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, char => {
+        const random = Math.random() * 16 | 0;
+        return (char === 'x' ? random : (random & 3 | 8)).toString(16);
+    });
+}
+async function loadTaxProfile(page = 1, preserveForm = false) {
+    taxProfileLoading.value = true;
+    taxProfileError.value = '';
+    try {
+        const response = await api.get('/admin/business-tax-profile', { params: { page, per_page: 10 } });
+        const data = response.data?.data ?? {};
+        Object.assign(taxProfile, data);
+        Object.assign(taxProfileHistory, data.history ?? { data: [], current_page: 1, last_page: 1, per_page: 10, total: 0 });
+        if (preserveForm) {
+            taxProfileForm.expected_version = taxProfile.current_version;
+        } else {
+            taxProfileForm.action = 'declared';
+            taxProfileForm.regime_code = '';
+            taxProfileForm.effective_from = businessToday(taxProfile.business_timezone);
+            taxProfileForm.reason_code = taxProfile.current_version === 0 ? 'initial_declaration' : 'regime_change';
+            taxProfileForm.expected_version = taxProfile.current_version;
+            taxProfileIdempotencyKey.value = createIdempotencyKey();
+        }
+    } catch {
+        taxProfileError.value = 'No se pudo cargar el perfil tributario. Inténtalo nuevamente.';
+    } finally {
+        taxProfileLoading.value = false;
+    }
+}
+function taxProfileFieldError(field) { return taxProfileFieldErrors.value[field]?.[0] ?? ''; }
+function regimeLabel(code) {
+    return ({ nrus: 'Nuevo RUS (NRUS)', rer: 'Régimen Especial de Renta (RER)', rmt: 'Régimen MYPE Tributario (RMT)', general: 'Régimen General' })[code] ?? 'Régimen no disponible';
+}
+function reasonLabel(code) {
+    return ({ initial_declaration: 'Declaración inicial', regime_change: 'Cambio declarado', correction: 'Corrección prospectiva', withdrawal: 'Retiro de declaración' })[code] ?? 'Motivo no disponible';
+}
+function taxProfileStatusLabel(status) {
+    return ({ effective: 'Vigente', scheduled: 'Programado', superseded: 'Reemplazado', withdrawn: 'Retirado' })[status] ?? 'Registrado';
+}
+function formatAuditDate(value) {
+    if (!value) return 'fecha no disponible';
+    return new Intl.DateTimeFormat('es-PE', { dateStyle: 'medium', timeStyle: 'short', timeZone: taxProfile.business_timezone }).format(new Date(value));
+}
+function saveTaxProfileVersion() {
+    if (taxProfileSaving.value || taxProfileConfirmationPending.value) return;
+    const needsConfirmation = taxProfileForm.action === 'withdrawn' || taxProfileForm.reason_code === 'correction';
+    if (!needsConfirmation) {
+        void submitTaxProfileVersion();
+        return;
+    }
+
+    taxProfileConfirmationPending.value = true;
+    confirm.require({
+        header: 'Confirmar nueva versión tributaria',
+        message: taxProfileForm.action === 'withdrawn'
+            ? `¿Registrar el retiro de la declaración con vigencia desde ${taxProfileForm.effective_from}? El historial se conservará.`
+            : `¿Registrar esta corrección prospectiva con vigencia desde ${taxProfileForm.effective_from}? La versión anterior permanecerá en el historial.`,
+        acceptLabel: 'Registrar versión',
+        rejectLabel: 'Volver a revisar',
+        accept: () => {
+            taxProfileConfirmationPending.value = false;
+            void submitTaxProfileVersion();
+        },
+        reject: () => { taxProfileConfirmationPending.value = false; },
+        onHide: () => { taxProfileConfirmationPending.value = false; },
+    });
+}
+
+async function submitTaxProfileVersion() {
+    if (taxProfileSaving.value) return;
+    taxProfileSaving.value = true;
+    taxProfileFormError.value = '';
+    taxProfileFieldErrors.value = {};
+    taxProfileConflict.value = false;
+    taxProfileMessage.value = '';
+    const payload = {
+        action: taxProfileForm.action,
+        regime_code: taxProfileForm.action === 'declared' ? taxProfileForm.regime_code : null,
+        effective_from: taxProfileForm.effective_from,
+        reason_code: taxProfileForm.reason_code,
+        expected_version: taxProfileForm.expected_version,
+        idempotency_key: taxProfileIdempotencyKey.value,
+    };
+    try {
+        const response = await api.post('/admin/business-tax-profile/versions', payload);
+        taxProfileMessage.value = response.data?.message ?? 'La declaración tributaria se guardó para revisión.';
+        await loadTaxProfile(1, true);
+        taxProfileForm.action = 'declared';
+        taxProfileForm.regime_code = '';
+        taxProfileForm.effective_from = businessToday(taxProfile.business_timezone);
+        taxProfileForm.reason_code = 'regime_change';
+        taxProfileForm.expected_version = taxProfile.current_version;
+        taxProfileIdempotencyKey.value = createIdempotencyKey();
+    } catch (error) {
+        const status = error.response?.status;
+        const errors = error.response?.data?.errors;
+        if (status === 422 && errors) {
+            taxProfileFieldErrors.value = errors;
+            taxProfileFormError.value = errors.request?.[0] ?? 'Revisa los campos indicados y vuelve a intentarlo.';
+        } else if (status === 409) {
+            taxProfileConflict.value = true;
+            taxProfileFormError.value = error.response?.data?.message ?? 'El perfil cambió. Recarga la versión vigente antes de volver a guardar.';
+        } else {
+            taxProfileFormError.value = 'No se pudo guardar la declaración. Puedes reintentar sin perder los datos.';
+        }
+    } finally {
+        taxProfileSaving.value = false;
+    }
+}
+async function reloadTaxProfileAfterConflict() {
+    const formSnapshot = { ...taxProfileForm };
+    await loadTaxProfile(1, true);
+    Object.assign(taxProfileForm, formSnapshot, { expected_version: taxProfile.current_version });
+    taxProfileIdempotencyKey.value = createIdempotencyKey();
+    taxProfileConflict.value = false;
+    taxProfileFormError.value = 'Se cargó la versión vigente. Revisa tu declaración y vuelve a guardarla si corresponde.';
 }
 function fieldError(field) { return errors.value[field]?.[0] ?? ''; }
 function selectLogo(event) {
@@ -207,6 +444,10 @@ async function save() {
     } finally { saving.value = false; }
 }
 onBeforeUnmount(revokePreview);
+loadTaxProfile();
+watch(() => taxProfileForm.action, action => {
+    taxProfileForm.reason_code = action === 'withdrawn' ? 'withdrawal' : (taxProfile.current_version === 0 ? 'initial_declaration' : 'regime_change');
+});
 watch(() => [receiptSettings.boleta_enabled, receiptSettings.factura_enabled], ([boleta, factura]) => {
     if (receiptSettings.default_receipt_type === 'boleta' && !boleta && factura) receiptSettings.default_receipt_type = 'factura';
     if (receiptSettings.default_receipt_type === 'factura' && !factura && boleta) receiptSettings.default_receipt_type = 'boleta';

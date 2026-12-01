@@ -44,4 +44,31 @@ class BusinessProfileFrontendTest extends TestCase
         $this->assertStringContainsString('$this->user()?->is_active', $request);
         $this->assertStringContainsString('$this->user()?->isAdmin()', $request);
     }
+
+    public function test_business_tax_profile_ui_is_separate_versioned_and_does_not_claim_tax_eligibility(): void
+    {
+        $view = file_get_contents(resource_path('js/views/admin/BusinessProfile.vue'));
+        $routes = file_get_contents(base_path('routes/api.php'));
+        $service = file_get_contents(app_path('Services/BusinessTaxProfileService.php'));
+        $migration = file_get_contents(database_path('migrations/2026_12_01_000000_create_business_tax_profile_versions_tables.php'));
+
+        $this->assertStringContainsString('Régimen tributario declarado', $view);
+        $this->assertStringContainsString('No existe un perfil tributario vigente.', $view);
+        $this->assertStringContainsString('Elegibilidad pendiente de revisión contable.', $view);
+        $this->assertStringContainsString('habilita boletas, facturas o emisión electrónica', $view);
+        $this->assertStringContainsString("api.get('/admin/business-tax-profile'", $view);
+        $this->assertStringContainsString("api.post('/admin/business-tax-profile/versions'", $view);
+        $this->assertStringContainsString('Recargar versión vigente', $view);
+        $this->assertStringContainsString('expected_version', $view);
+        $this->assertStringContainsString('idempotency_key', $view);
+        $this->assertStringContainsString("import { useConfirm } from 'primevue/useconfirm'", $view);
+        $this->assertStringContainsString('confirm.require({', $view);
+        $this->assertStringContainsString('La versión anterior permanecerá en el historial.', $view);
+        $this->assertStringContainsString('business-tax-profile.show', $routes);
+        $this->assertStringContainsString('business-tax-profile.versions.store', $routes);
+        $this->assertStringContainsString('eligibility_status', $service);
+        $this->assertStringContainsString('pending_review', $service);
+        $this->assertStringContainsString('lockForUpdate()', $service);
+        $this->assertStringContainsString('No se puede revertir la migración', $migration);
+    }
 }
