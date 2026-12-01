@@ -6,6 +6,7 @@ use App\Exceptions\InventoryException;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\CustomerOrderHistoryResource;
 use App\Models\Branch;
+use App\Models\CatalogService;
 use App\Models\InventoryReservation;
 use App\Models\Order;
 use App\Models\PaymentSubmission;
@@ -46,8 +47,9 @@ class OrderController extends Controller
     {
         $orders = $request->user()->orders()
             ->with([
-                'items:id,order_id,product_id,quantity,price,subtotal',
+                'items:id,order_id,line_type,product_id,service_id,line_name_snapshot,line_code_snapshot,product_name,quantity,price,subtotal',
                 'items.product:id,name,image_path',
+                'items.service:id,code,name',
                 'items.product.images:id,product_id,image_path,variants,is_primary,sort_order,processing_status',
                 'delivery:id,order_id,status',
             ])
@@ -95,9 +97,25 @@ class OrderController extends Controller
             // A missing active checkout warehouse makes every line unavailable.
         }
         $items = $order->items->map(function ($item) use ($availableByProduct, $pricing): array {
+            if ($item->isServiceLine()) {
+                return [
+                    'line_type' => 'service',
+                    'service_id' => (int) $item->service_id,
+                    'name' => $item->line_name_snapshot ?: $item->product_name ?: 'Servicio del pedido',
+                    'quantity' => (int) $item->quantity,
+                    'product_available' => false,
+                    'unavailable_reason' => 'Los servicios se agregan desde el catálogo de servicios; no se convierten en productos al volver a comprar.',
+                    'available_quantity' => null,
+                    'regular_price' => null,
+                    'price' => null,
+                    'image_url' => null,
+                    'slug' => null,
+                ];
+            }
             $product = $item->product;
             if (! $product || ! $product->is_active) {
                 return [
+                    'line_type' => 'product',
                     'product_id' => null,
                     'name' => $item->product_name ?? 'Producto no disponible',
                     'quantity' => (int) $item->quantity,
@@ -114,6 +132,7 @@ class OrderController extends Controller
             $availableQuantity = (int) ($availableByProduct[$product->id] ?? 0);
 
             return [
+                'line_type' => 'product',
                 'product_id' => (int) $product->id,
                 'name' => $product->name,
                 'slug' => $product->slug,
@@ -158,7 +177,9 @@ class OrderController extends Controller
             'pickup_branch_id' => 'required_if:delivery_type,pickup|prohibited_if:delivery_type,delivery|nullable|integer',
             'address_id' => 'required_if:delivery_type,delivery|prohibited_if:delivery_type,pickup|nullable|integer',
             'items' => 'required|array|min:1',
-            'items.*.product_id' => 'required|integer|distinct|exists:products,id',
+            'items.*.line_type' => ['nullable', 'in:product,service'],
+            'items.*.product_id' => ['nullable', 'required_without:items.*.service_id', 'integer', 'distinct', 'exists:products,id'],
+            'items.*.service_id' => ['nullable', 'required_without:items.*.product_id', 'integer', 'distinct', 'exists:services,id'],
             'items.*.quantity' => 'required|integer|min:1',
             'receipt_settings_version' => ['required', 'string', 'max:100'],
             'receipt_request' => ['required', 'array:type,identity_type,identity_number,recipient_name,billing_address,email'],
@@ -251,19 +272,56 @@ class OrderController extends Controller
                     }
                 }
 
-                $warehouse = $this->inventory->defaultWarehouse();
+                $normalizedLines = collect($data['items'])->map(function (array $line): array {
+                    $hasProduct = isset($line['product_id']);
+                    $hasService = isset($line['service_id']);
+                    if ($hasProduct === $hasService) {
+                        throw ValidationException::withMessages(['items' => ['Cada línea debe referenciar exactamente un producto o un servicio.']]);
+                    }
+                    $type = $hasService ? 'service' : 'product';
+                    if (isset($line['line_type']) && $line['line_type'] !== $type) {
+                        throw ValidationException::withMessages(['items' => ['El tipo de línea no coincide con su referencia.']]);
+                    }
+
+                    return [...$line, 'line_type' => $type];
+                });
+                if ($normalizedLines->where('line_type', 'service')->isNotEmpty() && $normalizedLines->where('line_type', 'product')->isEmpty() && $data['delivery_type'] !== 'pickup') {
+                    throw ValidationException::withMessages(['delivery_type' => ['Los pedidos solo de servicios se registran como recojo comercial; la ejecución del servicio se coordina por separado.']]);
+                }
+                $warehouse = null;
                 $isOfflinePayment = in_array($data['payment_method'], ['contra_entrega', 'pago_en_sede'], true);
-                $reservedUntil = $isOfflinePayment ? null : now()->addMinutes(max(1, (int) config('inventory.reservation_minutes', 30)));
+                $hasPhysicalProducts = $normalizedLines->contains(fn (array $line): bool => $line['line_type'] === 'product');
+                $reservedUntil = $isOfflinePayment || ! $hasPhysicalProducts
+                    ? null
+                    : now()->addMinutes(max(1, (int) config('inventory.reservation_minutes', 30)));
                 $reservationExpiresAt = $reservedUntil ?: now()->addYears(10);
                 $subtotalMinor = 0;
                 $itemsToCreate = [];
-                $productIds = collect($data['items'])->pluck('product_id')->map(fn ($id) => (int) $id)->sort()->values();
-                $this->reservationExpiration->expireDueReservations(null, $warehouse->id, $productIds->all());
-                $inventoryContext = $this->inventory->lockCheckoutInventoryContext($warehouse->id, $productIds);
-                $warehouse = $inventoryContext['warehouse'];
-                $products = $inventoryContext['products'];
+                $productIds = $normalizedLines->where('line_type', 'product')->pluck('product_id')->map(fn ($id) => (int) $id)->sort()->values();
+                $inventoryContext = null;
+                $products = collect();
+                if ($productIds->isNotEmpty()) {
+                    $warehouse = $this->inventory->defaultWarehouse();
+                    $this->reservationExpiration->expireDueReservations(null, $warehouse->id, $productIds->all());
+                    $inventoryContext = $this->inventory->lockCheckoutInventoryContext($warehouse->id, $productIds);
+                    $warehouse = $inventoryContext['warehouse'];
+                    $products = $inventoryContext['products'];
+                }
                 $pricing = app(ProductPricingService::class);
-                foreach ($data['items'] as $requestedItem) {
+                $services = CatalogService::query()->where('is_active', true)->whereIn('id', $normalizedLines->where('line_type', 'service')->pluck('service_id'))->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+                foreach ($normalizedLines as $requestedItem) {
+                    if ($requestedItem['line_type'] === 'service') {
+                        $service = $services->get((int) $requestedItem['service_id']);
+                        if (! $service) {
+                            throw ValidationException::withMessages(['items' => ['Uno de los servicios ya no está disponible.']]);
+                        }
+                        $price = (string) $service->price;
+                        $lineSubtotal = $this->money->fromMinor($this->money->toMinor($price) * $requestedItem['quantity']);
+                        $subtotalMinor += $this->money->toMinor($lineSubtotal);
+                        $itemsToCreate[] = ['line_type' => 'service', 'service' => $service, 'product' => null, 'quantity' => $requestedItem['quantity'], 'price' => $price, 'regular_price' => $price, 'promotion_id' => null, 'subtotal' => $lineSubtotal];
+
+                        continue;
+                    }
                     /** @var Product|null $product */
                     $product = $products->get((int) $requestedItem['product_id']);
                     if (! $product) {
@@ -276,6 +334,8 @@ class OrderController extends Controller
                     $lineSubtotal = $this->money->fromMinor($lineSubtotalMinor);
                     $subtotalMinor += $lineSubtotalMinor;
                     $itemsToCreate[] = [
+                        'line_type' => 'product',
+                        'service' => null,
                         'product' => $product,
                         'quantity' => $requestedItem['quantity'],
                         'price' => $price,
@@ -297,12 +357,14 @@ class OrderController extends Controller
                 }
                 $taxQuoteInput = [
                     'items' => array_map(static fn (array $item): array => [
-                        'product_id' => (int) $item['product']->id,
+                        'line_type' => $item['line_type'],
+                        'product_id' => $item['line_type'] === 'product' ? (int) $item['product']->id : null,
+                        'service_id' => $item['line_type'] === 'service' ? (int) $item['service']->id : null,
                         'quantity' => (int) $item['quantity'],
                         'regular_price' => (string) $item['regular_price'],
                         'price' => (string) $item['price'],
                         'subtotal' => (string) $item['subtotal'],
-                        'tax_affectation' => $item['product']->tax_affectation,
+                        'tax_affectation' => $item['line_type'] === 'product' ? $item['product']->tax_affectation : $item['service']->tax_affectation,
                     ], $itemsToCreate),
                     'shipping_amount' => $shippingAmount,
                     'tax_snapshot' => $taxSnapshot,
@@ -329,7 +391,9 @@ class OrderController extends Controller
                     'tax_calculation_version' => $taxSnapshot['calculation_version'],
                     'tax_configuration_version' => $taxSnapshot['configuration_version'],
                     'items' => array_map(fn (array $item) => [
-                        'product_id' => (int) $item['product']->id,
+                        'line_type' => $item['line_type'],
+                        'product_id' => $item['line_type'] === 'product' ? (int) $item['product']->id : null,
+                        'service_id' => $item['line_type'] === 'service' ? (int) $item['service']->id : null,
                         'quantity' => (int) $item['quantity'],
                         'regular_price' => (string) $item['regular_price'],
                         'price' => (string) $item['price'],
@@ -353,8 +417,10 @@ class OrderController extends Controller
                             'total' => $total,
                             'business_timezone' => config('app.timezone'),
                             'items' => array_map(fn (array $item) => [
-                                'product_id' => (int) $item['product']->id,
-                                'name' => (string) $item['product']->name,
+                                'line_type' => $item['line_type'],
+                                'product_id' => $item['line_type'] === 'product' ? (int) $item['product']->id : null,
+                                'service_id' => $item['line_type'] === 'service' ? (int) $item['service']->id : null,
+                                'name' => (string) ($item['product']->name ?? $item['service']->name),
                                 'quantity' => (int) $item['quantity'],
                                 'regular_price' => (string) $item['regular_price'],
                                 'price' => (string) $item['price'],
@@ -374,7 +440,9 @@ class OrderController extends Controller
                         'shipping_amount' => $shippingAmount,
                         'tax_preview' => $taxSnapshot,
                         'items' => array_map(fn (array $item) => [
-                            'product_id' => (int) $item['product']->id,
+                            'line_type' => $item['line_type'],
+                            'product_id' => $item['line_type'] === 'product' ? (int) $item['product']->id : null,
+                            'service_id' => $item['line_type'] === 'service' ? (int) $item['service']->id : null,
                             'regular_price' => (string) $item['regular_price'],
                             'price' => (string) $item['price'],
                         ], $itemsToCreate),
@@ -433,7 +501,7 @@ class OrderController extends Controller
                     'pickup_instructions_snapshot' => $pickupBranch?->pickup_instructions,
                     'tracking_status' => $isOfflinePayment ? 'confirmed' : 'pending',
                     'fulfillment_status' => Order::FULFILLMENT_RESERVED,
-                    'delivery_flow_version' => 1,
+                    'delivery_flow_version' => $productIds->isNotEmpty() ? 1 : 0,
                     'reserved_until' => $reservedUntil,
                     ...$receiptSnapshot,
                 ]);
@@ -441,17 +509,28 @@ class OrderController extends Controller
                 $orderItems = [];
                 foreach ($itemsToCreate as $itemIndex => $itemData) {
                     $item = $order->items()->create([
-                        'product_id' => $itemData['product']->id, 'warehouse_id' => $warehouse->id,
-                        'product_name' => $itemData['product']->name,
+                        'line_type' => $itemData['line_type'],
+                        'product_id' => $itemData['product']?->id,
+                        'service_id' => $itemData['service']?->id,
+                        'warehouse_id' => $itemData['product'] ? $warehouse->id : null,
+                        'product_name' => $itemData['product']?->name ?? $itemData['service']->name,
+                        'line_name_snapshot' => $itemData['product']?->name ?? $itemData['service']->name,
+                        'line_code_snapshot' => $itemData['product']?->sku ?? $itemData['service']->code,
+                        'product_sku_snapshot' => $itemData['product']?->sku,
                         'quantity' => $itemData['quantity'], 'regular_price' => $itemData['regular_price'],
                         'promotion_id' => $itemData['promotion_id'], 'price' => $itemData['price'], 'subtotal' => $itemData['subtotal'],
                         'tax_snapshot' => $taxSnapshot['lines'][$itemIndex] ?? null,
                     ]);
-                    $item->setRelation('product', $itemData['product']);
-                    $item->setRelation('warehouse', $warehouse);
+                    if ($itemData['product']) {
+                        $item->setRelation('product', $itemData['product']);
+                        $item->setRelation('warehouse', $warehouse);
+                    }
                     $orderItems[] = $item;
                 }
-                $this->inventory->reserveCheckoutItemsWithLockedContext($orderItems, $reservationExpiresAt, $inventoryContext);
+                $productOrderItems = array_values(array_filter($orderItems, fn ($item) => $item->isProductLine()));
+                if ($productOrderItems !== []) {
+                    $this->inventory->reserveCheckoutItemsWithLockedContext($productOrderItems, $reservationExpiresAt, $inventoryContext);
+                }
 
                 return $order;
             });
@@ -493,7 +572,7 @@ class OrderController extends Controller
 
     public function show(Request $request, $id)
     {
-        $order = $request->user()->orders()->with(['items.product', 'items.warehouse', 'items.reservation'])->findOrFail($id);
+        $order = $request->user()->orders()->with(['items.product', 'items.service:id,code,name', 'items.warehouse', 'items.reservation'])->findOrFail($id);
 
         return response()->json($this->appendPickupPresentation($order));
     }

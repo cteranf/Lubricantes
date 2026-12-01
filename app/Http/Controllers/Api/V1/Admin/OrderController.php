@@ -5,9 +5,9 @@ namespace App\Http\Controllers\Api\V1\Admin;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Admin\ListAdminOrdersRequest;
 use App\Http\Resources\AdminOrderListResource;
+use App\Models\InventoryReservation;
 use App\Models\Order;
 use App\Models\OrderHandlingIncident;
-use App\Models\InventoryReservation;
 use App\Models\PaymentSubmission;
 use App\Services\InventoryService;
 use App\Services\MoneyService;
@@ -15,8 +15,10 @@ use App\Services\OrderFulfillmentService;
 use App\Services\OrderStateService;
 use App\Support\OrderOperationalStatus;
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class OrderController extends Controller
 {
@@ -47,8 +49,9 @@ class OrderController extends Controller
             ->with([
                 'user:id,name',
                 'items' => fn ($query) => $query
-                    ->select(['order_items.id', 'order_items.order_id', 'order_items.warehouse_id'])
+                    ->select(['order_items.id', 'order_items.order_id', 'order_items.warehouse_id', 'order_items.line_type', 'order_items.service_id', 'order_items.line_name_snapshot', 'order_items.line_code_snapshot', 'order_items.product_name'])
                     ->orderBy('order_items.id'),
+                'items.service:id,code,name',
                 'items.warehouse:id,name',
                 'items.currentReservation' => fn ($query) => $query->select([
                     'inventory_reservations.id',
@@ -85,7 +88,7 @@ class OrderController extends Controller
         ]);
     }
 
-    private function applyListingFilters(\Illuminate\Database\Eloquent\Builder $query, array $filters): void
+    private function applyListingFilters(Builder $query, array $filters): void
     {
         if (isset($filters['order_id'])) {
             $query->where('orders.id', $filters['order_id']);
@@ -138,7 +141,8 @@ class OrderController extends Controller
         if (isset($filters['warehouse_id'])) {
             $warehouseId = $filters['warehouse_id'];
             $query->whereHas('items', function ($items) use ($warehouseId): void {
-                $items->whereRaw('order_items.id = (SELECT MIN(first_order_items.id) FROM order_items AS first_order_items WHERE first_order_items.order_id = order_items.order_id)')
+                $items->where('order_items.line_type', 'product')
+                    ->whereRaw('order_items.id = (SELECT MIN(first_order_items.id) FROM order_items AS first_order_items WHERE first_order_items.order_id = order_items.order_id AND first_order_items.line_type = \'product\')')
                     ->where('order_items.warehouse_id', $warehouseId);
             });
         }
@@ -146,7 +150,8 @@ class OrderController extends Controller
         if (isset($filters['reservation_status'])) {
             $status = $filters['reservation_status'];
             $query->whereHas('items', function ($items) use ($status): void {
-                $items->whereRaw('order_items.id = (SELECT MIN(first_order_items.id) FROM order_items AS first_order_items WHERE first_order_items.order_id = order_items.order_id)')
+                $items->where('order_items.line_type', 'product')
+                    ->whereRaw('order_items.id = (SELECT MIN(first_order_items.id) FROM order_items AS first_order_items WHERE first_order_items.order_id = order_items.order_id AND first_order_items.line_type = \'product\')')
                     ->whereHas('currentReservation', function ($reservation) use ($status): void {
                         if ($status === InventoryReservation::EXPIRED) {
                             $reservation->where(function ($effective): void {
@@ -192,13 +197,13 @@ class OrderController extends Controller
         }
     }
 
-    private function whereCustomerNameContains(\Illuminate\Database\Eloquent\Builder $query, string $customer): void
+    private function whereCustomerNameContains(Builder $query, string $customer): void
     {
         // LIKE follows the configured database collation and remains parameter-bound.
         $query->whereHas('user', fn ($user) => $user->where('users.name', 'like', '%'.$customer.'%'));
     }
 
-    private function whereEffectiveFulfillmentStatus(\Illuminate\Database\Eloquent\Builder $query, string $status): void
+    private function whereEffectiveFulfillmentStatus(Builder $query, string $status): void
     {
         OrderOperationalStatus::applyFilter($query, $status);
     }
@@ -210,7 +215,7 @@ class OrderController extends Controller
         ]);
         $target = $validated['status'];
         if ($target === 'rejected' && $order->payment_status === 'approved') {
-            throw \Illuminate\Validation\ValidationException::withMessages(['status' => ['Un pago aprobado no puede marcarse como rechazado. Use la cancelacion operativa.']]);
+            throw ValidationException::withMessages(['status' => ['Un pago aprobado no puede marcarse como rechazado. Use la cancelacion operativa.']]);
         }
         if (in_array($target, ['canceled', 'rejected'], true)) {
             return response()->json($this->fulfillment->cancelFulfillment($order, $request->user(), $target === 'rejected' ? 'Pedido rechazado por administracion' : 'Pedido cancelado por administracion')['order']);
@@ -222,7 +227,7 @@ class OrderController extends Controller
             return response()->json($this->fulfillment->markAsDelivered($order, $request->user(), 'Compatibilidad con estado entregado')['order']);
         }
         if ($target === 'confirmed' && $order->payment_method === 'contra_entrega') {
-            throw \Illuminate\Validation\ValidationException::withMessages(['status' => ['Contraentrega se confirma al entregar; use Iniciar preparacion.']]);
+            throw ValidationException::withMessages(['status' => ['Contraentrega se confirma al entregar; use Iniciar preparacion.']]);
         }
 
         $updatedOrder = DB::transaction(function () use ($order, $validated, $request) {
@@ -230,8 +235,8 @@ class OrderController extends Controller
             $oldStatus = $lockedOrder->status;
             $newStatus = $validated['status'];
             if ($newStatus === 'confirmed' && $lockedOrder->payment_method === 'transferencia'
-                && \App\Models\PaymentSubmission::query()->where('order_id', $lockedOrder->id)->exists()) {
-                throw \Illuminate\Validation\ValidationException::withMessages(['status' => ['Este pedido tiene abonos registrados; Tesorería debe conciliarlos antes de aprobar el pago.']]);
+                && PaymentSubmission::query()->where('order_id', $lockedOrder->id)->exists()) {
+                throw ValidationException::withMessages(['status' => ['Este pedido tiene abonos registrados; Tesorería debe conciliarlos antes de aprobar el pago.']]);
             }
             $usesReservations = $this->inventoryService->orderUsesReservationFlow($lockedOrder);
 
@@ -290,15 +295,15 @@ class OrderController extends Controller
             return response()->json(['message' => 'Seguimiento actualizado correctamente.', 'order' => $result['order']]);
         }
         if ($target === 'confirmed' && $order->payment_method === 'contra_entrega') {
-            throw \Illuminate\Validation\ValidationException::withMessages(['tracking_status' => ['Contraentrega se confirma al entregar; use Iniciar preparacion.']]);
+            throw ValidationException::withMessages(['tracking_status' => ['Contraentrega se confirma al entregar; use Iniciar preparacion.']]);
         }
 
         $order = DB::transaction(function () use ($id, $validated, $request) {
             $lockedOrder = Order::whereKey($id)->lockForUpdate()->firstOrFail();
             $oldStatus = $lockedOrder->status;
             if ($validated['tracking_status'] === 'confirmed' && $lockedOrder->payment_method === 'transferencia'
-                && \App\Models\PaymentSubmission::query()->where('order_id', $lockedOrder->id)->exists()) {
-                throw \Illuminate\Validation\ValidationException::withMessages(['tracking_status' => ['Este pedido tiene abonos registrados; Tesorería debe conciliarlos antes de aprobar el pago.']]);
+                && PaymentSubmission::query()->where('order_id', $lockedOrder->id)->exists()) {
+                throw ValidationException::withMessages(['tracking_status' => ['Este pedido tiene abonos registrados; Tesorería debe conciliarlos antes de aprobar el pago.']]);
             }
             $usesReservations = $this->inventoryService->orderUsesReservationFlow($lockedOrder);
 

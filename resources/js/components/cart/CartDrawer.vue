@@ -29,13 +29,14 @@
 
             <div v-if="cartStore.items.length" class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4 sm:px-6" aria-label="Productos en el carrito">
                 <ul class="divide-y divide-slate-200">
-                    <li v-for="item in cartStore.items" :key="item.product_id" class="flex gap-3 py-4 first:pt-1">
-                        <div class="flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-slate-50 ring-1 ring-slate-200">
+                    <li v-for="item in cartStore.items" :key="cartLineKey(item)" class="flex gap-3 py-4 first:pt-1">
+                        <div v-if="item.line_type !== 'service'" class="flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-slate-50 ring-1 ring-slate-200">
                             <img v-if="item.image && !failedImages.has(item.product_id)" :src="item.image" :srcset="item.image_srcset" :sizes="item.image_sizes || '160px'" :width="item.image_dimensions?.width" :height="item.image_dimensions?.height" :alt="item.name" loading="lazy" class="h-full w-full object-contain p-1" @error="markImageFailed(item.product_id)">
                             <i v-else class="pi pi-image text-2xl text-slate-400" aria-hidden="true"></i>
                         </div>
                         <div class="min-w-0 flex-1">
-                            <p v-if="item.product?.brand?.name" class="text-xs font-bold uppercase tracking-wide text-blue-700">{{ item.product.brand.name }}</p>
+                            <p v-if="item.line_type === 'service'" class="text-xs font-bold uppercase tracking-wide text-blue-700">Servicio · {{ item.code }}</p>
+                            <p v-else-if="item.product?.brand?.name" class="text-xs font-bold uppercase tracking-wide text-blue-700">{{ item.product.brand.name }}</p>
                             <p class="line-clamp-2 font-bold leading-5 text-slate-900">{{ item.name }}</p>
                             <p v-if="item.product?.presentation" class="mt-1 text-xs text-slate-500">{{ item.product.presentation }}</p>
                             <p class="mt-2 text-sm font-semibold text-slate-700">{{ formatPen(item.price) }} <span class="font-normal text-slate-500">cada uno</span></p>
@@ -44,7 +45,7 @@
                                 <div class="inline-flex items-center rounded-lg border border-slate-300" :aria-label="`Cantidad de ${item.name}`">
                                     <button type="button" class="h-11 w-11 rounded-l-lg text-slate-700 hover:bg-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-700 disabled:cursor-not-allowed disabled:opacity-40" :disabled="isLineBusy(item) || item.quantity <= 1" :aria-label="`Disminuir cantidad de ${item.name}`" @click="changeQuantity(item, item.quantity - 1)"><i class="pi pi-minus" aria-hidden="true"></i></button>
                                     <output class="min-w-9 text-center text-sm font-bold" :aria-label="`Cantidad: ${item.quantity}`">{{ item.quantity }}</output>
-                                    <button type="button" class="h-11 w-11 rounded-r-lg text-slate-700 hover:bg-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-700 disabled:cursor-not-allowed disabled:opacity-40" :disabled="isLineBusy(item) || item.quantity >= cartQuantityLimit(item)" :aria-label="`Aumentar cantidad de ${item.name}`" @click="changeQuantity(item, item.quantity + 1)"><i class="pi pi-plus" aria-hidden="true"></i></button>
+                                    <button type="button" class="h-11 w-11 rounded-r-lg text-slate-700 hover:bg-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-700 disabled:cursor-not-allowed disabled:opacity-40" :disabled="isLineBusy(item) || item.quantity >= (item.line_type === 'service' ? 100 : cartQuantityLimit(item))" :aria-label="`Aumentar cantidad de ${item.name}`" @click="changeQuantity(item, item.quantity + 1)"><i class="pi pi-plus" aria-hidden="true"></i></button>
                                 </div>
                                 <button type="button" class="inline-flex min-h-11 items-center gap-2 rounded-lg px-3 text-sm font-semibold text-slate-600 hover:bg-red-50 hover:text-red-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-700 disabled:cursor-not-allowed disabled:opacity-40" :disabled="isLineBusy(item)" :aria-label="`Quitar ${item.name} del carrito`" @click="removeItem(item)"><i class="pi pi-trash" aria-hidden="true"></i><span>Quitar</span></button>
                                 <span v-if="isLineBusy(item)" class="sr-only" role="status">Actualizando {{ item.name }}…</span>
@@ -77,6 +78,7 @@ import { useRouter } from 'vue-router';
 import Drawer from 'primevue/drawer';
 import { useToast } from 'primevue/usetoast';
 import { useCartStore } from '@/stores/cart';
+import { cartLineKey } from '@/stores/cart';
 import { cartQuantityLimit } from '@/utils/cartQuantity';
 import { formatPen } from '@/utils/productPresentation';
 
@@ -92,13 +94,13 @@ const drawerPassThrough = {
 };
 
 const lineSubtotal = item => Number(item.price || 0) * Number(item.quantity || 0);
-const isLineBusy = item => Boolean(cartStore.lineOperations[item.product_id]);
+const isLineBusy = item => Boolean(cartStore.lineOperations[cartLineKey(item)]);
 const markImageFailed = productId => failedImages.add(productId);
 
 function changeQuantity(item, quantity) {
     if (isLineBusy(item)) return;
     try {
-        if (!cartStore.updateQuantity(item.product_id, quantity)) throw new Error('cart-update-failed');
+        if (!cartStore.updateQuantity(item, quantity)) throw new Error('cart-update-failed');
     } catch {
         toast.add({ severity: 'error', summary: 'No se pudo actualizar', detail: 'No se pudo actualizar el carrito. Inténtalo nuevamente.', life: 3500 });
     }
@@ -107,7 +109,7 @@ function changeQuantity(item, quantity) {
 function removeItem(item) {
     if (isLineBusy(item)) return;
     try {
-        if (!cartStore.removeItem(item.product_id)) throw new Error('cart-remove-failed');
+        if (!cartStore.removeItem(item)) throw new Error('cart-remove-failed');
         failedImages.delete(item.product_id);
     } catch {
         toast.add({ severity: 'error', summary: 'No se pudo quitar', detail: 'No se pudo actualizar el carrito. Inténtalo nuevamente.', life: 3500 });

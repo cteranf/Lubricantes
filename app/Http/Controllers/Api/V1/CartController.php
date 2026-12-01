@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Models\CatalogService;
 use App\Models\Product;
 use App\Services\CheckoutTaxQuoteService;
 use App\Services\InventoryService;
@@ -27,20 +28,53 @@ class CartController extends Controller
     {
         $data = $request->validate([
             'items' => ['required', 'array', 'min:1', 'max:100'],
-            'items.*.product_id' => ['required', 'integer', 'distinct', 'exists:products,id'],
+            'items.*.line_type' => ['nullable', 'in:product,service'],
+            'items.*.product_id' => ['nullable', 'integer', 'distinct', 'exists:products,id'],
+            'items.*.service_id' => ['nullable', 'integer', 'distinct', 'exists:services,id'],
             'items.*.quantity' => ['required', 'integer', 'min:1'],
             'shipping_amount' => ['nullable', 'regex:/^\\d+(?:\\.\\d{1,2})?$/'],
         ]);
-        $productIds = collect($data['items'])->pluck('product_id')->unique()->values();
+        foreach ($data['items'] as $index => $item) {
+            $hasProduct = isset($item['product_id']);
+            $hasService = isset($item['service_id']);
+            if ($hasProduct === $hasService || (isset($item['line_type']) && $item['line_type'] !== ($hasService ? 'service' : 'product'))) {
+                return response()->json(['errors' => ["items.{$index}" => ['Cada línea debe referenciar exactamente un producto o un servicio.']]], 422);
+            }
+        }
+        $productIds = collect($data['items'])->pluck('product_id')->filter()->unique()->values();
+        $serviceIds = collect($data['items'])->pluck('service_id')->filter()->unique()->values();
         $products = Product::query()->with('activePromotion')->whereIn('id', $productIds)->get()->keyBy('id');
         abort_unless($products->count() === $productIds->count(), 404);
         $availability = [];
         $taxItems = [];
         foreach ($data['items'] as $item) {
+            if (isset($item['service_id'])) {
+                $service = CatalogService::query()->where('is_active', true)->find($item['service_id']);
+                if (! $service) {
+                    return response()->json(['errors' => ['items' => ['Uno de los servicios ya no está disponible.']]], 422);
+                }
+                $minor = $this->money->toMinor((string) $service->price) * (int) $item['quantity'];
+                $taxItems[] = [
+                    'line_type' => 'service', 'service_id' => (int) $service->id,
+                    'service' => $service, 'quantity' => (int) $item['quantity'],
+                    'tax_affectation' => $service->tax_affectation,
+                    'regular_price' => (string) $service->price, 'price' => (string) $service->price,
+                    'subtotal' => $this->money->fromMinor($minor),
+                ];
+                $availability[] = [
+                    'line_type' => 'service', 'service_id' => (int) $service->id,
+                    'available_quantity' => null, 'requested_quantity' => (int) $item['quantity'],
+                    'available' => true, 'regular_price' => (string) $service->price,
+                    'applied_price' => (string) $service->price,
+                ];
+
+                continue;
+            }
             $product = $products->get((int) $item['product_id']);
             $available = $this->inventory->sellableStock($product);
             $quote = $this->pricing->quote($product);
             $availability[] = [
+                'line_type' => 'product',
                 'product_id' => (int) $product->id,
                 'available_quantity' => $available,
                 'requested_quantity' => $item['quantity'],
@@ -50,6 +84,7 @@ class CartController extends Controller
             ];
             $lineMinor = $this->money->toMinor((string) $quote['price']) * (int) $item['quantity'];
             $taxItems[] = [
+                'line_type' => 'product',
                 'product_id' => (int) $product->id,
                 'tax_affectation' => $product->tax_affectation,
                 'quantity' => (int) $item['quantity'],
@@ -62,7 +97,8 @@ class CartController extends Controller
         $taxSnapshot = $this->taxes->calculate($taxItems, $shippingMinor);
         $taxQuoteInput = [
             'items' => array_map(static fn (array $item): array => [
-                'product_id' => $item['product_id'], 'quantity' => $item['quantity'],
+                'line_type' => $item['line_type'] ?? 'product',
+                'product_id' => $item['product_id'] ?? null, 'service_id' => $item['service_id'] ?? null, 'quantity' => $item['quantity'],
                 'regular_price' => $item['regular_price'], 'price' => $item['price'],
                 'subtotal' => $item['subtotal'], 'tax_affectation' => $item['tax_affectation'],
             ], $taxItems),

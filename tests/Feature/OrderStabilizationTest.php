@@ -7,6 +7,7 @@ use App\Models\OrderItem;
 use App\Models\Product;
 use App\Models\ProductImage;
 use App\Models\User;
+use App\Models\WarehouseInventory;
 use App\Services\InventoryService;
 use Carbon\Carbon;
 use Illuminate\Database\Events\QueryExecuted;
@@ -102,13 +103,16 @@ class OrderStabilizationTest extends TestCase
 
         $this->assertNotNull($orderPayload);
         $this->assertSame([
-            'id', 'created_at', 'status', 'tracking_status', 'fulfillment_status', 'delivery_type',
+            'id', 'created_at', 'status', 'tracking_status', 'fulfillment_status', 'service_only', 'service_execution_status', 'delivery_type',
             'pickup_branch_name_snapshot', 'pickup_district_snapshot', 'pickup_deadline_at', 'pickup_deadline_status',
             'shipping_district_snapshot', 'shipping_zone_name_snapshot', 'shipping_amount', 'total', 'items',
         ], array_keys($orderPayload));
         $this->assertSame([
-            'quantity', 'price', 'subtotal', 'product',
+            'line_type', 'name', 'code', 'quantity', 'price', 'subtotal', 'product', 'service',
         ], array_keys($orderPayload['items'][0]));
+        $this->assertFalse($orderPayload['service_only']);
+        $this->assertNull($orderPayload['service_execution_status']);
+        $this->assertSame('product', $orderPayload['items'][0]['line_type']);
         $this->assertSame(['name', 'image_url'], array_keys($orderPayload['items'][0]['product']));
         $this->assertSame('10.00', $orderPayload['items'][0]['price']);
         $this->assertSame('10.00', $orderPayload['items'][0]['subtotal']);
@@ -464,7 +468,7 @@ class OrderStabilizationTest extends TestCase
         $this->postJson('/api/v1/orders', $this->orderPayload($product, 1))->assertUnprocessable();
 
         $this->assertSame(1, $product->refresh()->stock);
-        $this->assertSame(1, (int) \App\Models\WarehouseInventory::where('product_id', $product->id)->value('reserved_quantity'));
+        $this->assertSame(1, (int) WarehouseInventory::where('product_id', $product->id)->value('reserved_quantity'));
     }
 
     public function test_mock_payment_routes_are_unavailable_when_disabled(): void

@@ -27,12 +27,18 @@ class OrderPickingPackingService
 
     public function initializeForOrder(Order $order): ?OrderHandlingProcess
     {
+        if ($order->isServiceOnly()) {
+            $this->invalid('Los servicios no pasan por picking ni packing; su ejecución queda pendiente fuera del flujo de entrega.');
+        }
         if (! $this->isAvailable()) {
             return null;
         }
 
         return DB::transaction(function () use ($order) {
             $order = Order::whereKey($order->id)->lockForUpdate()->firstOrFail();
+            if ($order->isServiceOnly()) {
+                $this->invalid('Los servicios no pasan por picking ni packing.');
+            }
 
             return $this->initializeLocked($order);
         });
@@ -309,6 +315,9 @@ class OrderPickingPackingService
 
     public function getOperationalSummary(Order $order): array
     {
+        if ($order->isServiceOnly()) {
+            return ['available' => false, 'legacy' => false, 'fulfillment_status' => $order->effectiveFulfillmentStatus(), 'message' => 'Los servicios permanecen pendientes de coordinación; no usan picking ni packing.', 'actions' => []];
+        }
         if (! $this->isAvailable()) {
             return $this->unavailableSummary($order);
         }
@@ -328,7 +337,7 @@ class OrderPickingPackingService
     {
         $order->loadMissing(['items.product.images', 'items.warehouse.branch:id,name']);
         $preparing = $order->effectiveFulfillmentStatus() === Order::FULFILLMENT_PREPARING;
-        $items = $order->items->sortBy('id')->values()->map(function (OrderItem $item): OrderHandlingItem {
+        $items = $order->items->filter(fn (OrderItem $item) => $item->isProductLine())->sortBy('id')->values()->map(function (OrderItem $item): OrderHandlingItem {
             $product = $item->relationLoaded('product') ? $item->getRelation('product') : null;
             $warehouse = $item->relationLoaded('warehouse') ? $item->getRelation('warehouse') : null;
             $branch = $warehouse && $warehouse->relationLoaded('branch') ? $warehouse->getRelation('branch') : null;
@@ -392,7 +401,7 @@ class OrderPickingPackingService
     private function initializeLocked(Order $order): OrderHandlingProcess
     {
         $process = OrderHandlingProcess::firstOrCreate(['order_id' => $order->id], ['picking_status' => OrderHandlingProcess::PENDING, 'packing_status' => OrderHandlingProcess::PENDING]);
-        $items = $order->items()->with(['product.images', 'warehouse'])->orderBy('id')->lockForUpdate()->get();
+        $items = $order->items()->where('line_type', 'product')->with(['product.images', 'warehouse'])->orderBy('id')->lockForUpdate()->get();
         foreach ($items as $item) {
             OrderHandlingItem::firstOrCreate(
                 ['order_handling_process_id' => $process->id, 'order_item_id' => $item->id],
@@ -415,6 +424,9 @@ class OrderPickingPackingService
             $this->invalid('La estructura de picking y packing aún no está disponible. Ejecute las migraciones pendientes.');
         }
         $order = Order::whereKey($order->id)->lockForUpdate()->firstOrFail();
+        if ($order->isServiceOnly()) {
+            $this->invalid('Los servicios no pasan por picking ni packing.');
+        }
         $process = OrderHandlingProcess::where('order_id', $order->id)->lockForUpdate()->first();
         if (! $process) {
             $process = $this->initializeLocked($order);

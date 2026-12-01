@@ -313,9 +313,10 @@ class TreasuryPaymentRefundService
     private function lockAndValidateCompensatedInventory(Order $order): array
     {
         // Locate products only; all item evidence is then read under ordered locks.
-        $locatedProducts = OrderItem::query()->where('order_id', $order->id)->pluck('product_id');
+        $locatedProducts = OrderItem::query()->where('order_id', $order->id)->where('line_type', 'product')->pluck('product_id');
         $globalItems = OrderItem::query()->where(fn ($query) => $query
-            ->where('order_id', $order->id)->orWhereIn('product_id', $locatedProducts))
+            ->where(fn ($orderItems) => $orderItems->where('order_id', $order->id)->where('line_type', 'product'))
+            ->orWhereIn('product_id', $locatedProducts))
             ->orderBy('id')->lockForUpdate()->get();
         $items = $globalItems->where('order_id', $order->id)->values();
         $this->assertInventoryItems($items);

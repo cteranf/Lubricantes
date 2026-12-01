@@ -16,6 +16,7 @@ use App\Models\User;
 use App\Models\Warehouse;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -30,6 +31,9 @@ class OrderDeliveryService
     {
         return DB::transaction(function () use ($order, $user) {
             $order = $this->lockOrder($order);
+            if ($order->isServiceOnly()) {
+                $this->invalid('Los servicios no ingresan al flujo de despacho; su ejecución se coordina por separado.');
+            }
             if ($existing = OrderDelivery::where('order_id', $order->id)->lockForUpdate()->first()) {
                 return $this->summary($order, $existing);
             }
@@ -424,6 +428,9 @@ class OrderDeliveryService
     {
         return DB::transaction(function () use ($order, $callback) {
             $order = $this->lockOrder($order);
+            if ($order->isServiceOnly()) {
+                $this->invalid('Los servicios no ingresan al flujo de despacho; su ejecución se coordina por separado.');
+            }
             $d = $this->lockDelivery($order);
             $callback($order, $d);
 
@@ -510,7 +517,7 @@ class OrderDeliveryService
             try {
                 event(new OrderDeliveryEvent($o->id, $event));
             } catch (\Throwable $e) {
-                \Illuminate\Support\Facades\Log::warning('Delivery notification hook failed', ['order_id' => $o->id, 'event' => $event, 'message' => $e->getMessage()]);
+                Log::warning('Delivery notification hook failed', ['order_id' => $o->id, 'event' => $event, 'message' => $e->getMessage()]);
             }
         });
     }

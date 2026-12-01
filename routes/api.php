@@ -31,9 +31,9 @@ use App\Http\Controllers\Api\V1\Admin\ProductModelController;
 use App\Http\Controllers\Api\V1\Admin\ProductPromotionController;
 use App\Http\Controllers\Api\V1\Admin\ProductReviewSettingsController;
 use App\Http\Controllers\Api\V1\Admin\ProvinceController as AdminProvinceController;
+use App\Http\Controllers\Api\V1\Admin\ServiceCatalogController;
 use App\Http\Controllers\Api\V1\Admin\ShippingRateController as AdminShippingRateController;
 use App\Http\Controllers\Api\V1\Admin\ShippingZoneController as AdminShippingZoneController;
-use App\Http\Controllers\Api\V1\Admin\ServiceCatalogController;
 use App\Http\Controllers\Api\V1\Admin\TerritoryImportController as AdminTerritoryImportController;
 use App\Http\Controllers\Api\V1\Admin\UserController as AdminUserController;
 use App\Http\Controllers\Api\V1\Admin\WarehouseController as AdminWarehouseController;
@@ -62,6 +62,7 @@ use App\Http\Controllers\Api\V1\PosSalesController;
 use App\Http\Controllers\Api\V1\ProductController;
 use App\Http\Controllers\Api\V1\ProductReviewController;
 use App\Http\Controllers\Api\V1\ProfileController;
+use App\Http\Controllers\Api\V1\PublicServiceCatalogController;
 use App\Http\Controllers\Api\V1\SliderController;
 use App\Http\Controllers\Api\V1\TreasuryPaymentRefundController;
 use App\Http\Controllers\Api\V1\TreasuryPaymentRefundReadController;
@@ -88,6 +89,7 @@ Route::prefix('v1')->group(function () {
 
     // Public Catalog
     Route::apiResource('products', ProductController::class)->only(['index', 'show']);
+    Route::get('/services', [PublicServiceCatalogController::class, 'index'])->name('services.public.index');
     Route::get('/products/{slug}/reviews/summary', [ProductReviewController::class, 'summary'])->name('products.reviews.summary');
     Route::get('/products/{slug}/reviews', [ProductReviewController::class, 'index'])->name('products.reviews.index');
     Route::get('/products/{slug}/review-eligibility', [ProductReviewController::class, 'eligibility'])->name('products.reviews.eligibility');

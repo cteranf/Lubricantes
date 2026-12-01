@@ -41,8 +41,7 @@ class TreasuryPaymentApprovalService
                 }
                 $transactions = PaymentTransaction::query()->where('order_id', $order->id)->orderBy('id')->lockForUpdate()->get();
                 $submissionIds = $submissions->modelKeys();
-                $unlinkedApprovedTransaction = $transactions->first(fn (PaymentTransaction $transaction) =>
-                    $transaction->status === PaymentTransaction::APPROVED
+                $unlinkedApprovedTransaction = $transactions->first(fn (PaymentTransaction $transaction) => $transaction->status === PaymentTransaction::APPROVED
                     && ($transaction->payment_submission_id === null || ! in_array((int) $transaction->payment_submission_id, $submissionIds, true))
                 );
                 if ($unlinkedApprovedTransaction) {
@@ -103,10 +102,12 @@ class TreasuryPaymentApprovalService
                 if ($settlesOrder) {
                     $order->update(['payment_status' => 'approved', 'paid_at' => $now]);
 
-                    try {
-                        $this->inventory->consumeOrderReservation($order, null);
-                    } catch (InventoryException $exception) {
-                        $this->inventoryConflict($exception->getMessage());
+                    if (! $order->isServiceOnly()) {
+                        try {
+                            $this->inventory->consumeOrderReservation($order, null);
+                        } catch (InventoryException $exception) {
+                            $this->inventoryConflict($exception->getMessage());
+                        }
                     }
                 }
 
@@ -144,7 +145,8 @@ class TreasuryPaymentApprovalService
         if ($submission->currency !== 'PEN' || TransferPaymentInstallments::cents((string) $submission->expected_amount) !== $totalCents || $amountCents <= 0 || $approvedBefore + $amountCents > $totalCents) {
             $this->conflict('El importe o la moneda de la presentación son inconsistentes.');
         }
-        if (! $order->reserved_until || $order->reserved_until->isPast() || $reservations->isEmpty() || $reservations->contains(fn ($reservation) => $reservation->status !== InventoryReservation::ACTIVE || ! $reservation->expires_at || $reservation->expires_at->isPast())) {
+        $serviceOnly = $order->isServiceOnly();
+        if ((! $serviceOnly && (! $order->reserved_until || $order->reserved_until->isPast())) || ($reservations->isEmpty() && ! $serviceOnly) || ($serviceOnly && $reservations->isNotEmpty()) || $reservations->contains(fn ($reservation) => $reservation->status !== InventoryReservation::ACTIVE || ! $reservation->expires_at || $reservation->expires_at->isPast())) {
             $this->manualResolution();
         }
         if (in_array($order->status, ['canceled', 'rejected', 'delivered', 'picked_up'], true) || in_array($order->tracking_status, ['delivered', 'picked_up', 'canceled'], true)) {
@@ -159,10 +161,12 @@ class TreasuryPaymentApprovalService
             ->sum(fn (PaymentSubmission $row) => TransferPaymentInstallments::cents((string) ($row->amount ?? $row->expected_amount)));
         $totalCents = TransferPaymentInstallments::cents((string) $order->total);
         $settled = $approvedCents === $totalCents;
-        $active = $reservations->isNotEmpty() && $reservations->every(fn ($reservation) => $reservation->status === InventoryReservation::ACTIVE);
-        $consumed = $this->hasConsistentConsumedReservations($order, $reservations)
-            && $this->hasConsistentSaleMovements($order, $reservations)
-            && $this->hasCurrentInventoryInvariants($reservations);
+        $active = ($order->isServiceOnly() && $reservations->isEmpty()) || ($reservations->isNotEmpty() && $reservations->every(fn ($reservation) => $reservation->status === InventoryReservation::ACTIVE));
+        $consumed = $order->isServiceOnly() && $reservations->isEmpty()
+            ? true
+            : $this->hasConsistentConsumedReservations($order, $reservations)
+                && $this->hasConsistentSaleMovements($order, $reservations)
+                && $this->hasCurrentInventoryInvariants($reservations);
 
         return $transaction
             && (int) $transaction->order_id === (int) $order->id
@@ -227,6 +231,10 @@ class TreasuryPaymentApprovalService
     private function hasReservationStructure(Order $order, $reservations, string $status, bool $validateInventory): bool
     {
         $items = $order->items()->get()->keyBy('id');
+        $items = $items->filter(fn ($item) => $item->line_type === 'product');
+        if ($items->isEmpty()) {
+            return $order->isServiceOnly() && $reservations->isEmpty();
+        }
         if ($reservations->isEmpty() || $reservations->count() !== $items->count() || $reservations->pluck('order_item_id')->unique()->count() !== $items->count()) {
             return false;
         }

@@ -38,6 +38,11 @@ class CommercialOrderPdfFrontendTest extends TestCase
             $this->assertStringNotContainsString('B001', $template);
             $this->assertStringNotContainsString('CDR', $template);
             $this->assertStringNotContainsString('SUNAT', $template);
+            $this->assertStringContainsString('commercial-notice', $template);
         }
+        $this->assertStringContainsString('{{ $notice }}', $summaryPdf);
+        $this->assertStringContainsString('Documento comercial. No es un comprobante de pago tributario', $paymentPdf);
+        $this->assertStringContainsString('Producto o servicio', $summaryPdf);
+        $this->assertStringContainsString('No hay líneas registradas en este pedido.', $summaryPdf);
     }
 }

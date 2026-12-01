@@ -35,7 +35,7 @@ class CustomerPaymentSubmissionService
                     ->where('status', InventoryReservation::ACTIVE)
                     ->lockForUpdate()
                     ->get();
-                if ($reservations->isEmpty()) {
+                if ($reservations->isEmpty() && ! $lockedOrder->isServiceOnly()) {
                     $this->invalid('La reserva de este pedido no está vigente.');
                 }
 
@@ -52,7 +52,9 @@ class CustomerPaymentSubmissionService
                 TransferPaymentInstallments::assertCanAdd($lockedOrder, $submissions, $normalized['amount_cents']);
 
                 $now = now();
-                $newExpiry = $this->extendedExpiry($lockedOrder, $reservations, $now);
+                $newExpiry = $lockedOrder->isServiceOnly()
+                    ? null
+                    : $this->extendedExpiry($lockedOrder, $reservations, $now);
                 $snapshot = [
                     'id' => $account->id,
                     'code' => $account->code,
@@ -61,7 +63,7 @@ class CustomerPaymentSubmissionService
                     'holder_name' => $account->holder_name,
                     'currency' => 'PEN',
                     'bank_name' => $account->channel === 'bank_transfer' ? $account->bank_name : null,
-                    'reservation_expires_at' => $newExpiry->toIso8601String(),
+                    'reservation_expires_at' => $newExpiry?->toIso8601String(),
                 ];
                 $submission = PaymentSubmission::create([
                     'order_id' => $lockedOrder->id,
@@ -88,7 +90,7 @@ class CustomerPaymentSubmissionService
                     'actor_id' => $userId,
                     'safe_metadata' => [
                         'previous_expires_at' => $lockedOrder->reserved_until?->toIso8601String(),
-                        'new_expires_at' => $newExpiry->toIso8601String(),
+                        'new_expires_at' => $newExpiry?->toIso8601String(),
                         'configured_minutes' => config('treasury.reservation_extension_minutes'),
                         'submitted_by' => $userId,
                     ],

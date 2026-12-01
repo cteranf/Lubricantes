@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Exceptions\PaymentRefundReadConflictException;
 use App\Models\InventoryMovement;
 use App\Models\InventoryReservation;
 use App\Models\Order;
@@ -18,6 +19,7 @@ use App\Models\PaymentTransaction;
 use App\Models\Product;
 use App\Models\Warehouse;
 use App\Models\WarehouseInventory;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
@@ -73,7 +75,7 @@ final class TreasuryPaymentRefundReadEvidence
     public function __construct(array $orderIds, private InventoryBalanceLockService $locks)
     {
         if (count($orderIds) > TreasuryPaymentRefundWorklistService::BATCH_SIZE) {
-            throw new \App\Exceptions\PaymentRefundReadConflictException;
+            throw new PaymentRefundReadConflictException;
         }
         $this->orders = $this->readLinks(Order::class, ['id' => $orderIds])->keyBy('id');
         $this->submissions = $this->readLinks(PaymentSubmission::class, ['order_id' => $orderIds]);
@@ -107,7 +109,7 @@ final class TreasuryPaymentRefundReadEvidence
         $this->resolutionHistories = $this->readLinks(PaymentResolutionHistory::class, ['payment_resolution_case_id' => $this->cases->pluck('id')->all()]);
         $this->deliveries = $this->readLinks(OrderDelivery::class, ['order_id' => $orderIds]);
         $this->handling = $this->readLinks(OrderHandlingProcess::class, ['order_id' => $orderIds]);
-        $this->items = $this->readLinks(OrderItem::class, ['order_id' => $orderIds]);
+        $this->items = $this->readLinks(OrderItem::class, ['order_id' => $orderIds])->where('line_type', 'product')->values();
         $productIds = $this->items->pluck('product_id')->filter()->unique()->values()->all();
         $this->inventories = $this->readLinks(WarehouseInventory::class, ['product_id' => $productIds])
             ->sortBy(fn ($row) => [(int) $row->warehouse_id, (int) $row->product_id, (int) $row->id])->values();
@@ -145,7 +147,7 @@ final class TreasuryPaymentRefundReadEvidence
     private function bounded(Collection $rows, int $limit = self::MAX_EVIDENCE_ROWS): Collection
     {
         if ($rows->count() > $limit) {
-            throw new \App\Exceptions\PaymentRefundReadConflictException;
+            throw new PaymentRefundReadConflictException;
         }
 
         return $rows;
@@ -154,7 +156,7 @@ final class TreasuryPaymentRefundReadEvidence
     private function beforeQuery(): void
     {
         if ($this->queries >= self::MAX_QUERIES) {
-            throw new \App\Exceptions\PaymentRefundReadConflictException;
+            throw new PaymentRefundReadConflictException;
         }
         $this->queries++;
     }
@@ -165,7 +167,7 @@ final class TreasuryPaymentRefundReadEvidence
         $evidence = [];
         foreach (get_object_vars($this) as $name => $value) {
             if ($value instanceof Collection) {
-                $evidence[$name] = $value->map(fn ($row) => $row instanceof \Illuminate\Database\Eloquent\Model ? $row->getRawOriginal() : (array) $row)->sortBy('id')->values()->all();
+                $evidence[$name] = $value->map(fn ($row) => $row instanceof Model ? $row->getRawOriginal() : (array) $row)->sortBy('id')->values()->all();
             }
         }
 

@@ -3,6 +3,8 @@ import { normalizeCartQuantity } from '@/utils/cartQuantity';
 import { applyCartPriceQuotes } from '@/utils/cartPricing.mjs';
 import { productImageDimensions, productImageSrcset, productImageVariants, productPrice, resolveProductImages } from '@/utils/productPresentation';
 
+export const cartLineKey = item => `${item?.line_type || 'product'}:${Number(item?.service_id ?? item?.product_id)}`;
+
 export const useCartStore = defineStore('cart', {
     state: () => ({
         items: JSON.parse(localStorage.getItem('cartItems')) || [],
@@ -82,6 +84,15 @@ export const useCartStore = defineStore('cart', {
                 this.addingProducts[product.id] = false;
             }
         },
+        addService(service) {
+            if (!service?.id) return false;
+            const candidate = { line_type: 'service', service_id: Number(service.id), name: service.name, code: service.code, price: Number(service.price), regular_price: Number(service.price), quantity: 1, service };
+            const existing = this.items.find(item => cartLineKey(item) === cartLineKey(candidate));
+            if (existing) existing.quantity = Math.max(1, Math.trunc(Number(existing.quantity) || 1)) + 1;
+            else this.items.push(candidate);
+            this.save();
+            return true;
+        },
         mergeRepurchaseItems(items) {
             const restorable = (Array.isArray(items) ? items : []).filter(item => item?.product_available && Number.isInteger(Number(item.product_id)) && Number(item.product_id) > 0);
             for (const row of restorable) {
@@ -122,29 +133,36 @@ export const useCartStore = defineStore('cart', {
             return restorable.length;
         },
         removeItem(productId) {
-            if (this.lineOperations[productId]) return false;
-            this.lineOperations[productId] = true;
+            const item = typeof productId === 'object' ? productId : this.items.find(entry => Number(entry.product_id) === Number(productId));
+            if (!item) return false;
+            const key = cartLineKey(item);
+            if (this.lineOperations[key]) return false;
+            this.lineOperations[key] = true;
             const previousItems = this.items;
             try {
-                this.items = this.items.filter(item => item.product_id !== productId);
+                this.items = this.items.filter(entry => cartLineKey(entry) !== key);
                 this.save();
                 return true;
             } catch {
                 this.items = previousItems;
                 throw new Error('No fue posible actualizar el carrito. Inténtalo nuevamente.');
             } finally {
-                this.lineOperations[productId] = false;
+                this.lineOperations[key] = false;
             }
         },
-        updateQuantity(productId, quantity) {
-            if (this.lineOperations[productId]) return false;
-            this.lineOperations[productId] = true;
-            const item = this.items.find(entry => entry.product_id === productId);
+        updateQuantity(itemOrId, quantity) {
+            const item = typeof itemOrId === 'object' ? itemOrId : this.items.find(entry => Number(entry.product_id) === Number(itemOrId));
+            if (!item) return false;
+            const key = cartLineKey(item);
+            if (this.lineOperations[key]) return false;
+            this.lineOperations[key] = true;
             const previousQuantity = item?.quantity;
             try {
                 if (item) {
-                    item.quantity = normalizeCartQuantity(quantity, item).quantity;
-                    if (item.quantity <= 0) this.removeItem(productId);
+                    item.quantity = item.line_type === 'service'
+                        ? Math.max(1, Math.trunc(Number(quantity) || 1))
+                        : normalizeCartQuantity(quantity, item).quantity;
+                    if (item.quantity <= 0) this.removeItem(item);
                     else this.save();
                 }
                 return Boolean(item);
@@ -152,7 +170,7 @@ export const useCartStore = defineStore('cart', {
                 if (item) item.quantity = previousQuantity;
                 throw new Error('No fue posible actualizar el carrito. Inténtalo nuevamente.');
             } finally {
-                this.lineOperations[productId] = false;
+                this.lineOperations[key] = false;
             }
         },
         applyPriceQuotes(quotes) {

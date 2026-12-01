@@ -20,7 +20,7 @@ class OrderTrackingController extends Controller
      */
     public function show(Request $request, $id)
     {
-        $order = Order::with(['items.product.images', 'items.warehouse', 'items.reservation', 'user', 'delivery:id,order_id,status', 'paymentSubmissions:id,order_id,status,amount,expected_amount,channel,submitted_at,reviewed_at,decision_reason', 'paymentSubmissions.resolutionCase:id,payment_submission_id,status'])->findOrFail($id);
+        $order = Order::with(['items.product.images', 'items.service:id,code,name', 'items.warehouse', 'items.reservation', 'user', 'delivery:id,order_id,status', 'paymentSubmissions:id,order_id,status,amount,expected_amount,channel,submitted_at,reviewed_at,decision_reason', 'paymentSubmissions.resolutionCase:id,payment_submission_id,status'])->findOrFail($id);
 
         $user = $request->user();
 
@@ -38,11 +38,11 @@ class OrderTrackingController extends Controller
             ->filter()
             ->unique()
             ->values();
-        $reservationStatus = $reservationStatuses->count() === 1
+        $reservationStatus = $order->isServiceOnly() ? 'not_applicable' : ($reservationStatuses->count() === 1
             ? $reservationStatuses->first()
             : ($reservationStatuses->isEmpty()
                 ? ($order->fulfillment_status === Order::FULFILLMENT_RESERVED ? 'none' : null)
-                : 'mixed');
+                : 'mixed'));
 
         return response()->json([
             'order' => [
@@ -52,6 +52,8 @@ class OrderTrackingController extends Controller
                 'delivery_type' => $order->delivery_type,
                 'tracking_status' => $order->tracking_status,
                 'fulfillment_status' => $order->effectiveFulfillmentStatus(),
+                'service_execution_status' => $order->isServiceOnly() ? 'pending_outside_delivery_flow' : null,
+                'service_execution_message' => $order->isServiceOnly() ? 'El servicio está pendiente de coordinación y no forma parte del flujo de entrega del pedido.' : null,
                 'tracking_notes' => $order->tracking_notes,
                 'estimated_delivery_date' => $order->estimated_delivery_date?->format('Y-m-d'),
                 'delivered_at' => $this->iso($order->delivered_at),
@@ -116,14 +118,16 @@ class OrderTrackingController extends Controller
                 ] : null,
                 'items' => $order->items->map(function ($item) use ($reviewAccessByProduct, $order, $paymentSubmissionStatus) {
                     $itemPayload = [
-                        'name' => $item->product_name ?? $item->product?->name ?? 'Producto no disponible',
+                        'line_type' => $item->line_type ?: 'product',
+                        'name' => $item->line_name,
+                        'code' => $item->line_code,
                         'quantity' => $item->quantity,
                         'regular_price' => $item->regular_price,
                         'price' => $item->price,
                         'subtotal' => $item->subtotal,
-                        'image_url' => $item->product?->image_url,
+                        'image_url' => $item->isProductLine() ? $item->product?->image_url : null,
                         'warehouse' => $item->warehouse ? ['id' => $item->warehouse->id, 'name' => $item->warehouse->name] : null,
-                        'reservation' => $item->reservation ? [
+                        'reservation' => $item->isProductLine() && $item->reservation ? [
                             'status' => EffectiveInventoryReservationStatus::forItem($order, $item->reservation, $paymentSubmissionStatus),
                             'quantity' => $item->reservation->quantity,
                             'expires_at' => $this->iso($item->reservation->expires_at),
@@ -147,6 +151,12 @@ class OrderTrackingController extends Controller
 
     private function fulfillmentTimeline(Order $order, ?array $delivery): array
     {
+        if ($order->isServiceOnly()) {
+            return [
+                ['status' => 'received', 'label' => 'Pedido recibido', 'completed' => true, 'active' => false, 'icon' => 'pi pi-check', 'date' => $this->iso($order->created_at)],
+                ['status' => 'service_pending', 'label' => 'Servicio pendiente de coordinación', 'completed' => false, 'active' => true, 'icon' => 'pi pi-wrench', 'date' => null],
+            ];
+        }
         $state = $order->effectiveFulfillmentStatus();
         if ($state === Order::FULFILLMENT_CANCELED) {
             return [

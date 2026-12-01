@@ -151,7 +151,7 @@
                     <section class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:col-span-2 sm:p-6" aria-labelledby="products-title">
                         <div class="flex items-start gap-3 border-b border-slate-100 pb-4">
                             <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-700"><i class="pi pi-list" aria-hidden="true"></i></span>
-                            <div><h2 id="products-title" class="font-bold text-slate-950">Resumen de productos</h2><p class="mt-1 text-sm text-slate-600">Cantidades y precios registrados en la compra.</p></div>
+                            <div><h2 id="products-title" class="font-bold text-slate-950">Resumen de artículos</h2><p class="mt-1 text-sm text-slate-600">Cantidades y precios registrados en la compra.</p></div>
                         </div>
                         <ul class="divide-y divide-slate-100">
                             <li v-for="(item, index) in order.items" :key="item.id || index" class="flex flex-col gap-3 py-4 sm:flex-row sm:items-center">
@@ -159,6 +159,7 @@
                                 <span v-else class="flex h-16 w-16 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-slate-400" role="img" :aria-label="`Sin imagen para ${item.name}`"><i class="pi pi-image text-xl" aria-hidden="true"></i></span>
                                 <div class="min-w-0 flex-1">
                                     <p class="font-semibold text-slate-950">{{ item.name }}</p>
+                                    <p v-if="item.line_type === 'service'" class="mt-1 text-xs font-semibold text-blue-800">Servicio · {{ item.code || 'sin código' }}</p>
                                     <p class="mt-1 flex flex-wrap items-baseline gap-x-2 text-sm text-slate-600">
                                         <span v-if="itemPriceBreakdown(item).hasDiscount" class="text-xs text-slate-500 line-through">{{ formatMoney(itemPriceBreakdown(item).regularPrice) }}</span>
                                         <span>{{ item.quantity }} × {{ formatMoney(itemPriceBreakdown(item).appliedPrice) }}</span>

@@ -710,6 +710,14 @@ class AdminOrdersFrontendTest extends TestCase
         $this->assertStringNotContainsString('bg-white/95', $view);
         $this->assertStringContainsString('Total registrado', $view);
         $this->assertStringContainsString('Progreso operativo', $view);
+        $this->assertStringContainsString(
+            <<<'EXPECTED'
+'service_only' => method_exists($order, 'isServiceOnly') && $order->isServiceOnly()
+EXPECTED,
+            file_get_contents(app_path('Http/Resources/AdminOrderFulfillmentResource.php'))
+        );
+        $this->assertStringContainsString('El pago no registra la ejecución. La coordinación del servicio permanece fuera del flujo operativo disponible.', $view);
+        $this->assertStringContainsString("selectedOrder.value?.items?.some(item => item.line_type === 'service')", $view);
         $this->assertSame(['reservation', 'preparation', 'picking', 'packing', 'ready', 'completion'], $this->operationalStageKeys($view));
         $this->assertMatchesRegularExpression('/const modalSections = computed\(\(\) => \{.*?status === \'reserved\'.*?\[\'actions\', \'progress\', \'products\', \'logistics\', \'history\'\].*?status === \'preparing\'.*?\[\'handling\', \'actions\', \'progress\', \'logistics\', \'delivery\', \'history\'\].*?status === \'ready\'.*?\[\'actions\', \'handling\', \'progress\', \'logistics\', \'delivery\', \'history\'\].*?status === \'delivered\'.*?\[\'final\', \'progress\', \'logistics\', \'delivery\', \'handling\', \'history\'\].*?status === \'canceled\'.*?\[\'products\', \'logistics\', \'handling\', \'history\'\]/s', $normalizedView);
         $this->assertStringContainsString('const actions = fulfillment.value?.actions || {}', $view);

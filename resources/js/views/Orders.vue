@@ -127,11 +127,12 @@
                 <ul class="divide-y divide-slate-100" :aria-label="`Productos del pedido ${orderNumber(order.id)}`">
                   <li v-for="(item, index) in visibleItems(order)" :key="`${order.id}-${index}`" class="grid min-w-0 grid-cols-[3.5rem_minmax(0,1fr)_auto] items-center gap-3 py-3 first:pt-0 last:pb-0">
                     <span class="grid h-14 w-14 place-items-center overflow-hidden rounded-lg border border-slate-200 bg-slate-50">
-                      <img v-if="itemImage(item) && !imageFailed(order.id, index)" :src="itemImage(item)" :alt="`Imagen de ${item.product?.name || 'producto'}`" class="h-full w-full object-contain" width="56" height="56" loading="lazy" @error="markImageFailed(order.id, index)">
-                      <span v-else class="grid h-full w-full place-items-center" role="img" :aria-label="`Imagen no disponible para ${item.product?.name || 'producto'}`"><i class="pi pi-image text-lg text-slate-400" aria-hidden="true"></i></span>
+                      <img v-if="itemImage(item) && !imageFailed(order.id, index)" :src="itemImage(item)" :alt="`Imagen de ${item.name || item.product?.name || 'producto'}`" class="h-full w-full object-contain" width="56" height="56" loading="lazy" @error="markImageFailed(order.id, index)">
+                      <span v-else class="grid h-full w-full place-items-center" role="img" :aria-label="item.line_type === 'service' ? `Servicio ${item.name}` : `Imagen no disponible para ${item.name || 'producto'}`"><i :class="item.line_type === 'service' ? 'pi pi-wrench' : 'pi pi-image'" class="text-lg text-slate-400" aria-hidden="true"></i></span>
                     </span>
                     <div class="min-w-0">
-                      <p class="break-words text-sm font-bold leading-5 text-slate-900">{{ item.product?.name || 'Producto' }}</p>
+                      <p class="break-words text-sm font-bold leading-5 text-slate-900">{{ item.name || item.product?.name || 'Artículo' }}</p>
+                      <p v-if="item.line_type === 'service'" class="mt-1 text-xs font-semibold text-blue-800">Servicio · {{ item.code || 'sin código' }}</p>
                       <p class="mt-1 text-xs text-slate-600">Cantidad: {{ item.quantity }}</p>
                     </div>
                     <p class="whitespace-nowrap text-right text-sm font-bold tabular-nums text-slate-800">{{ formatPen(item.subtotal ?? historicalSubtotal(item)) }}</p>

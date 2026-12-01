@@ -517,6 +517,9 @@ final class PosSaleService
 
     private function normalizeItems(array $items): array
     {
+        if (collect($items)->contains(fn (array $item): bool => isset($item['service_id']) || ($item['line_type'] ?? null) === 'service')) {
+            throw ValidationException::withMessages(['items' => ['El POS todavía no admite la venta de servicios.']]);
+        }
         $normalized = collect($items)->map(fn (array $item) => ['product_id' => (int) $item['product_id'], 'quantity' => (int) $item['quantity']])
             ->sortBy('product_id')->values()->all();
         if ($normalized === [] || count($normalized) > 100 || count(array_unique(array_column($normalized, 'product_id'))) !== count($normalized)) {

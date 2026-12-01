@@ -12,6 +12,7 @@ use App\Models\PaymentTransaction;
 use App\Models\PaymentWebhookEvent;
 use App\Services\InventoryReservationExpirationService;
 use App\Services\InventoryService;
+use App\Services\MoneyService;
 use App\Services\OrderPaymentService;
 use App\Services\OrderStateService;
 use App\Services\PaymentGateway\PaymentGatewayFactory;
@@ -35,8 +36,9 @@ class PaymentController extends Controller
         $data = $request->validate(['order_id' => 'required|exists:orders,id']);
         $order = Order::with('items.product', 'user')->findOrFail($data['order_id']);
         abort_unless((int) $order->user_id === (int) $request->user()->id, 403);
-        if (in_array($order->status, ['canceled', 'rejected'], true) || ($order->reserved_until && $order->reserved_until->isPast())) {
-            if ($order->reserved_until && $order->reserved_until->isPast()) {
+        $physicalReservationExpired = ! $order->isServiceOnly() && $order->reserved_until && $order->reserved_until->isPast();
+        if (in_array($order->status, ['canceled', 'rejected'], true) || $physicalReservationExpired) {
+            if ($physicalReservationExpired) {
                 $this->reservationExpiration->expireOrder($order->id);
             }
 
@@ -227,7 +229,7 @@ class PaymentController extends Controller
         if ($order->payment_method !== 'card' || ! $this->paymentSettings->isMethodAllowed('card', $order->delivery_type)) {
             throw ValidationException::withMessages(['order_id' => ['El pago con tarjeta no está disponible para este pedido.']]);
         }
-        if ($order->payment_status === 'approved' || $order->paid_at || in_array($order->status, ['canceled', 'rejected'], true) || ($order->reserved_until && $order->reserved_until->isPast())) {
+        if ($order->payment_status === 'approved' || $order->paid_at || in_array($order->status, ['canceled', 'rejected'], true) || (! $order->isServiceOnly() && $order->reserved_until && $order->reserved_until->isPast())) {
             throw ValidationException::withMessages(['order_id' => ['El pedido no está disponible para pago.']]);
         }
     }
@@ -251,7 +253,7 @@ class PaymentController extends Controller
     private function paymentAmountsMatch(array $orderData): bool
     {
         try {
-            $money = app(\App\Services\MoneyService::class);
+            $money = app(MoneyService::class);
             $itemsMinor = 0;
             foreach ($orderData['items'] as $item) {
                 $itemsMinor += $money->toMinor((string) $item['price']) * (int) $item['quantity'];

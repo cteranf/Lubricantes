@@ -2,10 +2,10 @@
 
 namespace App\Http\Resources;
 
+use App\Support\EffectiveInventoryReservationStatus;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Resources\Json\JsonResource;
 use Illuminate\Support\Collection;
-use App\Support\EffectiveInventoryReservationStatus;
 
 class AdminOrderFulfillmentResource extends JsonResource
 {
@@ -33,10 +33,15 @@ class AdminOrderFulfillmentResource extends JsonResource
 
         return [
             'id' => $order->getAttribute('id'),
+            'service_only' => method_exists($order, 'isServiceOnly') && $order->isServiceOnly(),
             'user' => $user,
             'items' => $this->models($items)->map(fn (Model $item) => [
                 'id' => $item->getAttribute('id'),
+                'line_type' => $item->getAttribute('line_type') ?: 'product',
+                'name' => $this->itemName($item),
+                'code' => $this->itemCode($item),
                 'product' => $this->product($item),
+                'service' => $this->service($item),
                 'warehouse' => $this->namedRelation($item, 'warehouse'),
                 'reservation' => $this->reservation($order, $item),
                 'quantity' => $item->getAttribute('quantity'),
@@ -78,6 +83,7 @@ class AdminOrderFulfillmentResource extends JsonResource
             'status' => $fulfillment['status'] ?? null,
             'payment_status' => $fulfillment['payment_status'] ?? null,
             'label' => $fulfillment['label'] ?? null,
+            'service_execution_status' => $fulfillment['service_execution_status'] ?? null,
             'actions' => $projectedActions,
             'preparing_at' => $fulfillment['preparing_at'] ?? null,
             'ready_at' => $fulfillment['ready_at'] ?? null,
@@ -270,6 +276,42 @@ class AdminOrderFulfillmentResource extends JsonResource
         return ['name' => $product instanceof Model
             ? $product->getAttribute('name')
             : ($item->getAttribute('product_name') ?: 'Producto no disponible')];
+    }
+
+    private function service(Model $item): ?array
+    {
+        if (($item->getAttribute('line_type') ?: 'product') !== 'service') {
+            return null;
+        }
+
+        $service = $this->loadedRelation($item, 'service');
+
+        return [
+            'name' => $service instanceof Model ? $service->getAttribute('name') : $this->itemName($item),
+            'code' => $service instanceof Model ? $service->getAttribute('code') : $this->itemCode($item),
+        ];
+    }
+
+    private function itemName(Model $item): string
+    {
+        $name = $item->getAttribute('line_name_snapshot') ?: $item->getAttribute('product_name');
+        if ($name) {
+            return $name;
+        }
+        $relation = $this->loadedRelation($item, ($item->getAttribute('line_type') ?: 'product') === 'service' ? 'service' : 'product');
+
+        return $relation instanceof Model ? (string) $relation->getAttribute('name') : 'Artículo no disponible';
+    }
+
+    private function itemCode(Model $item): ?string
+    {
+        $code = $item->getAttribute('line_code_snapshot') ?: $item->getAttribute('product_sku_snapshot');
+        if ($code) {
+            return $code;
+        }
+        $relation = $this->loadedRelation($item, ($item->getAttribute('line_type') ?: 'product') === 'service' ? 'service' : 'product');
+
+        return $relation instanceof Model ? $relation->getAttribute(($item->getAttribute('line_type') ?: 'product') === 'service' ? 'code' : 'sku') : null;
     }
 
     private function reservation(Model $order, Model $item): ?array

@@ -19,6 +19,12 @@ class OrderSuccessFrontendContractTest extends TestCase
         $this->assertStringContainsString('api.get(`/orders/${route.params.id}`)', $source);
         $this->assertStringContainsString("import { summarizeOrderPriceSnapshots } from '@/utils/cartPricing.mjs'", $source);
         $this->assertStringContainsString('summarizeOrderPriceSnapshots(order.value?.items || [])', $source);
+        $this->assertStringContainsString("item?.line_type === 'service'", $source);
+        $this->assertStringContainsString('Este pedido contiene servicios pendientes de coordinación.', $source);
+        $this->assertStringContainsString('Pagar y completar el recojo comercial no significa que el trabajo haya sido ejecutado.', $source);
+        $this->assertStringContainsString('El recojo corresponde a los productos.', $source);
+        $this->assertStringContainsString('pagar o recoger los productos no significa que el trabajo haya sido ejecutado.', $source);
+        $this->assertStringContainsString('cuando los productos estén listos', $source);
         $this->assertStringContainsString('Subtotal sin ofertas', $source);
         $this->assertStringContainsString('v-if="orderPriceSummary.hasSavings"', $source);
         $this->assertStringContainsString('Ahorro en ofertas', $source);

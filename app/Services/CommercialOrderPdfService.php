@@ -68,7 +68,7 @@ class CommercialOrderPdfService
      */
     public function orderSummaryLines(Order $order): Collection
     {
-        $order->loadMissing(['items.product:id,name']);
+        $order->loadMissing(['items.product:id,name', 'items.service:id,code,name']);
 
         return $order->items->map(function ($item): array {
             $quantity = (int) $item->quantity;
@@ -77,9 +77,10 @@ class CommercialOrderPdfService
             $regularMinor = $this->minor($regularUnit) * $quantity;
 
             return [
-                'name' => $item->product_name ?: ($item->product?->name ?: 'Producto no disponible'),
-                'sku' => $item->product_sku_snapshot,
-                'name_is_current_fallback' => blank($item->product_name) && filled($item->product?->name),
+                'name' => $item->line_name,
+                'sku' => $item->line_code,
+                'line_type' => $item->line_type ?: 'product',
+                'name_is_current_fallback' => ($item->line_type ?: 'product') === 'product' && blank($item->product_name) && filled($item->product?->name),
                 'quantity' => $quantity,
                 'unit_price' => $item->price,
                 'regular_unit_price' => $regularUnit,
@@ -124,8 +125,6 @@ class CommercialOrderPdfService
             'defaultFont' => 'DejaVu Sans',
         ]);
         $pdf->render();
-        $font = $pdf->getDomPDF()->getFontMetrics()->getFont('DejaVu Sans', 'bold');
-        $pdf->getDomPDF()->getCanvas()->page_text(42, 800, self::NOTICE, $font, 9, [0.60, 0.17, 0.05]);
 
         return $pdf->output();
     }

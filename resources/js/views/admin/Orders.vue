@@ -188,7 +188,8 @@
                             <p class="text-xs font-bold uppercase tracking-[0.16em] text-blue-700">Gestión operativa</p>
                             <div class="mt-1 flex flex-wrap items-center gap-2">
                                 <h2 id="order-dialog-title" class="text-lg font-bold text-slate-950 sm:text-2xl">Pedido #{{ selectedOrder.id }}</h2>
-                                <Tag v-if="fulfillment.status || selectedOrder.fulfillment_status" :value="stateLabel(fulfillment.status || selectedOrder.fulfillment_status, selectedOrder)" :severity="stateSeverity(fulfillment.status || selectedOrder.fulfillment_status)" :class="stateClass(fulfillment.status || selectedOrder.fulfillment_status)" />
+                                <Tag v-if="selectedOrder.service_only" value="Servicio pendiente" severity="info" />
+                                <Tag v-else-if="fulfillment.status || selectedOrder.fulfillment_status" :value="stateLabel(fulfillment.status || selectedOrder.fulfillment_status, selectedOrder)" :severity="stateSeverity(fulfillment.status || selectedOrder.fulfillment_status)" :class="stateClass(fulfillment.status || selectedOrder.fulfillment_status)" />
                             </div>
                             <p id="order-dialog-description" class="mt-1 text-sm text-slate-600">{{ selectedOrder.user?.name || selectedOrder.customer_name || 'Cliente no disponible' }}</p>
                         </div>
@@ -216,6 +217,11 @@
                     <div v-else-if="detailError" class="flex flex-col gap-3 rounded-xl border border-rose-200 bg-rose-50 p-4 text-rose-900 sm:flex-row sm:items-center sm:justify-between" role="alert" aria-live="assertive"><span>{{ detailError }}</span><Button type="button" label="Reintentar" icon="pi pi-refresh" severity="danger" outlined :disabled="detailLoading" @click="openOrder(selectedOrder)" /></div>
                     <template v-else>
                         <template v-for="section in modalSections" :key="section">
+                            <section v-if="section === 'service'" class="rounded-2xl border border-blue-200 bg-blue-50 p-4 sm:p-5" aria-labelledby="service-pending-title">
+                                <h3 id="service-pending-title" class="font-bold text-blue-950">Servicio pendiente de coordinación</h3>
+                                <p class="mt-1 text-sm text-blue-900">El pago no registra la ejecución. La coordinación del servicio permanece fuera del flujo operativo disponible.</p>
+                                <ul class="mt-3 list-inside list-disc text-sm text-blue-950"><li v-for="(name, index) in selectedOrder.items?.filter(item => item.line_type === 'service') || []" :key="index">{{ name.name || name.service?.name || 'Servicio no disponible' }} · {{ name.quantity }} × {{ moneyLabel(name.price) }}</li></ul>
+                            </section>
                             <section v-if="section === 'final'" class="rounded-2xl border p-4 sm:p-5" :class="fulfillment.status === 'canceled' ? 'border-slate-300 bg-slate-100' : 'border-emerald-200 bg-emerald-50'" aria-live="polite">
                                 <h3 class="font-bold text-slate-950">{{ fulfillment.status === 'canceled' ? 'Pedido cancelado' : selectedOrder.delivery_type === 'pickup' ? 'Pedido recogido' : 'Pedido entregado' }}</h3>
                                 <p v-if="fulfillment.status === 'canceled' && handling?.canceled_at" class="mt-1 text-sm text-slate-700">Cancelado {{ formatDate(handling.canceled_at) }}</p>
@@ -238,7 +244,7 @@
                                 <h3 id="order-products-title" class="font-bold text-slate-900">Productos del pedido</h3>
                                 <ul class="mt-2 divide-y divide-slate-100">
                                     <li v-for="item in selectedOrder.items" :key="item.id" class="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
-                                        <div class="min-w-0"><p class="font-semibold text-slate-900">{{ item.product?.name || 'Producto no disponible' }}</p><p class="text-xs text-slate-600">{{ item.warehouse?.name || 'Almacén no disponible' }} · reserva {{ reservationLabel(item.reservation?.status) }}</p></div>
+                                        <div class="min-w-0"><p class="font-semibold text-slate-900">{{ item.name || item.product?.name || 'Artículo no disponible' }}</p><p class="text-xs text-slate-600">{{ item.line_type === 'service' ? `Servicio · ${item.code || 'sin código'}` : `${item.warehouse?.name || 'Almacén no disponible'} · reserva ${reservationLabel(item.reservation?.status)}` }}</p></div>
                                         <p class="shrink-0 font-semibold tabular-nums text-slate-800">{{ item.quantity }} × {{ moneyLabel(item.price) }}</p>
                                     </li>
                                 </ul>
@@ -462,15 +468,20 @@ const hasAuthorizedOrderActions = computed(() => {
     return Boolean(actions.approve_payment || actions.start_preparation || actions.mark_ready || actions.mark_picked_up || actions.mark_delivered || actions.cancel);
 });
 const modalSections = computed(() => {
+    if (selectedOrder.value?.service_only) return ['service', 'actions', 'history'];
     const status = fulfillment.value?.status;
+    let sections;
 
-    if (status === 'reserved') return ['actions', 'progress', 'products', 'logistics', 'history'];
-    if (status === 'preparing') return ['handling', 'actions', 'progress', 'logistics', 'delivery', 'history'];
-    if (status === 'ready') return ['actions', 'handling', 'progress', 'logistics', 'delivery', 'history'];
-    if (status === 'delivered') return ['final', 'progress', 'logistics', 'delivery', 'handling', 'history'];
-    if (status === 'canceled') return ['products', 'logistics', 'handling', 'history'];
+    if (status === 'reserved') sections = ['actions', 'progress', 'products', 'logistics', 'history'];
+    else if (status === 'preparing') sections = ['handling', 'actions', 'progress', 'logistics', 'delivery', 'history'];
+    else if (status === 'ready') sections = ['actions', 'handling', 'progress', 'logistics', 'delivery', 'history'];
+    else if (status === 'delivered') sections = ['final', 'progress', 'logistics', 'delivery', 'handling', 'history'];
+    else if (status === 'canceled') sections = ['products', 'logistics', 'handling', 'history'];
+    else sections = ['actions', 'progress', 'handling', 'products', 'logistics', 'delivery', 'history'];
 
-    return ['actions', 'progress', 'handling', 'products', 'logistics', 'delivery', 'history'];
+    return selectedOrder.value?.items?.some(item => item.line_type === 'service')
+        ? ['service', ...sections]
+        : sections;
 });
 const primaryActionName = computed(() => {
     const actions = fulfillment.value?.actions || {};
@@ -531,13 +542,13 @@ const operationalStages = computed(() => {
     ];
 });
 
-function stateLabel(status, order) { return ({ reserved: 'Reservado', preparing: 'En preparación', ready: order?.delivery_type === 'pickup' ? 'Listo para recoger' : 'Listo para entrega', delivered: order?.delivery_type === 'pickup' ? 'Recogido' : 'Entregado', canceled: 'Cancelado' })[status] || 'Estado no disponible'; }
-function stateSeverity(status) { return ({ reserved: 'info', preparing: 'info', ready: 'info', delivered: 'success', canceled: 'secondary' })[status] || 'secondary'; }
+function stateLabel(status, order) { if (order?.service_only) return 'Servicio pendiente'; return ({ reserved: 'Reservado', preparing: 'En preparación', ready: order?.delivery_type === 'pickup' ? 'Listo para recoger' : 'Listo para entrega', delivered: order?.delivery_type === 'pickup' ? 'Recogido' : 'Entregado', canceled: 'Cancelado' })[status] || 'Estado no disponible'; }
+function stateSeverity(status) { return status == null ? 'info' : (({ reserved: 'info', preparing: 'info', ready: 'info', delivered: 'success', canceled: 'secondary' })[status] || 'secondary'); }
 function stateClass(status) { return ({ preparing: 'order-state--preparing', ready: 'order-state--ready', canceled: 'order-state--canceled' })[status] || ''; }
 function paymentStatusLabel(status) { return ({ pending: 'Pendiente', approved: 'Aprobado', rejected: 'Rechazado', refund_pending: 'Reembolso pendiente', refunded: 'Reembolsado' })[status] || 'Estado no disponible'; }
 function paymentStatusSeverity(status) { return ({ pending: 'warn', approved: 'success', rejected: 'danger', refund_pending: 'warn', refunded: 'secondary' })[status] || 'secondary'; }
 function paymentMethodLabel(method) { return ({ card: 'Tarjeta', transferencia: 'Transferencia bancaria', contra_entrega: 'Pago contraentrega', pago_en_sede: 'Pago en sede', mercadopago: 'Mercado Pago' })[method] || 'Método no disponible'; }
-function reservationLabel(status) { return ({ active: 'Activa', expired: 'Vencida', consumed: 'Consumida', released: 'Liberada' })[status] || (status ? 'Estado no disponible' : 'Histórica'); }
+function reservationLabel(status) { return ({ active: 'Activa', expired: 'Vencida', consumed: 'Consumida', released: 'Liberada', not_applicable: 'No requiere inventario' })[status] || (status ? 'Estado no disponible' : 'Histórica'); }
 function reservationSeverity(status) { return ({ active: 'info', expired: 'warn', consumed: 'success', released: 'secondary' })[status] || 'secondary'; }
 function moneyLabel(value) { const amount = Number(value); return Number.isFinite(amount) ? new Intl.NumberFormat('es-PE', { style: 'currency', currency: 'PEN' }).format(amount) : 'S/ —'; }
 function deliveryLabel(order) { return order.delivery_type === 'pickup' ? `Recojo en sede · ${order.pickup_branch_name_snapshot || 'Sede histórica'}` : 'Envío a domicilio'; }

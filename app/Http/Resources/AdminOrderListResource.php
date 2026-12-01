@@ -9,7 +9,8 @@ class AdminOrderListResource extends JsonResource
 {
     public function toArray($request): array
     {
-        $firstItem = $this->items->first();
+        $serviceOnly = $this->items->isNotEmpty() && $this->items->every(fn ($item) => ($item->line_type ?: 'product') === 'service');
+        $firstItem = $this->items->first(fn ($item) => ($item->line_type ?: 'product') === 'product');
 
         return [
             'id' => $this->id,
@@ -20,7 +21,10 @@ class AdminOrderListResource extends JsonResource
             'payment_method' => $this->payment_method,
             'payment_status' => $this->payment_status,
             'status' => $this->status,
-            'fulfillment_status' => $this->effectiveFulfillmentStatus(),
+            'fulfillment_status' => $serviceOnly ? null : $this->effectiveFulfillmentStatus(),
+            'service_only' => $serviceOnly,
+            'service_execution_status' => $serviceOnly ? 'pending_outside_delivery_flow' : null,
+            'service_names' => $serviceOnly ? $this->items->map(fn ($item) => $item->getAttribute('line_name_snapshot') ?: $item->getAttribute('product_name') ?: ($item->relationLoaded('service') ? $item->service?->name : null) ?: 'Servicio no disponible')->values()->all() : [],
             'delivery_type' => $this->delivery_type,
             'pickup_branch_name_snapshot' => $this->pickup_branch_name_snapshot,
             'warehouse_name' => $firstItem?->warehouse?->name,

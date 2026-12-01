@@ -9,6 +9,9 @@ export function customerOrderState(order) {
     if (tracking === 'delivered' || tracking === 'picked_up' || fulfillment === 'delivered' || legacy === 'delivered') {
         return { group: 'completed', label: tracking === 'picked_up' || order?.delivery_type === 'pickup' ? 'Pedido recogido' : 'Pedido entregado', icon: 'pi pi-check-circle', classes: 'bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200' };
     }
+    if (order?.service_only) {
+        return { group: 'service_pending', label: 'Servicio pendiente de coordinación', icon: 'pi pi-wrench', classes: 'bg-blue-50 text-blue-900 ring-1 ring-blue-200' };
+    }
     if (tracking === 'shipped') {
         return { group: 'ready', label: 'Pedido en camino', icon: 'pi pi-truck', classes: 'bg-cyan-50 text-cyan-900 ring-1 ring-cyan-200' };
     }

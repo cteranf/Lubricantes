@@ -13,6 +13,7 @@ use App\Models\PaymentResolutionCase;
 use App\Models\PaymentSubmission;
 use App\Models\PaymentSubmissionHistory;
 use App\Models\PaymentTransaction;
+use Carbon\CarbonInterface;
 use Illuminate\Support\Collection;
 
 /** Pure semantic checks over already acquired evidence. No queries, locks or writes. */
@@ -440,7 +441,7 @@ trait TreasuryPaymentRefundPredicates
 
     private function assertInventoryItems(Collection $items): void
     {
-        if ($items->isEmpty() || $items->contains(fn (OrderItem $item) => ! $item->warehouse_id || ! $item->product_id || (int) $item->quantity < 1)) {
+        if ($items->contains(fn (OrderItem $item) => ! $item->warehouse_id || ! $item->product_id || (int) $item->quantity < 1)) {
             $this->conflict();
         }
     }
@@ -503,7 +504,7 @@ trait TreasuryPaymentRefundPredicates
         }
     }
 
-    private function assertRequestedAtNotFuture(PaymentRefund $refund, \Carbon\CarbonInterface $at): void
+    private function assertRequestedAtNotFuture(PaymentRefund $refund, CarbonInterface $at): void
     {
         if ($refund->requested_at->greaterThan($at)) {
             $this->conflict();

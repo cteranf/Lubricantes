@@ -12,6 +12,7 @@ use App\Models\PaymentSubmission;
 use App\Models\PaymentTransaction;
 use App\Models\User;
 use App\Support\EffectiveInventoryReservationStatus;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -28,6 +29,7 @@ class OrderFulfillmentService
     {
         return DB::transaction(function () use ($order, $user, $observation) {
             $order = $this->lock($order);
+            $this->assertProductFulfillment($order);
             $from = $order->effectiveFulfillmentStatus();
             if ($from === Order::FULFILLMENT_PREPARING) {
                 $this->handling->initializeForOrder($order);
@@ -41,7 +43,7 @@ class OrderFulfillmentService
 
             if ($this->inventory->orderUsesReservationFlow($order)) {
                 $reservations = $order->reservations()->lockForUpdate()->get();
-                if ($reservations->count() !== $order->items()->count()) {
+                if ($reservations->count() !== $order->items()->where('line_type', 'product')->count()) {
                     $this->invalid('El pedido no tiene reservas validas para preparar.');
                 }
                 if ($reservations->contains('status', InventoryReservation::EXPIRED) || $reservations->contains('status', InventoryReservation::RELEASED)) {
@@ -78,7 +80,7 @@ class OrderFulfillmentService
                 $this->invalid('Solo los pedidos por transferencia se aprueban manualmente.');
             }
             if (PaymentSubmission::query()->where('order_id', $order->id)->exists()) {
-                throw new \Illuminate\Http\Exceptions\HttpResponseException(response()->json([
+                throw new HttpResponseException(response()->json([
                     'message' => 'La aprobación de esta transferencia debe realizarse desde Tesorería.',
                     'code' => 'treasury_approval_required',
                 ], 409));
@@ -95,25 +97,28 @@ class OrderFulfillmentService
                     ->orderBy('id')
                     ->lockForUpdate()
                     ->get();
-                $itemsCount = $order->items()->count();
-                $reservationIsCurrent = $order->reserved_until
-                    && $order->reserved_until->isFuture()
-                    && $itemsCount > 0
-                    && $reservations->count() === $itemsCount
-                    && $reservations->every(fn (InventoryReservation $reservation): bool =>
-                        $reservation->status === InventoryReservation::ACTIVE
-                        && $reservation->expires_at !== null
-                        && $reservation->expires_at->isFuture()
-                    );
+                $itemsCount = $order->items()->where('line_type', 'product')->count();
+                $reservationIsCurrent = $order->isServiceOnly()
+                    ? $itemsCount === 0 && $reservations->isEmpty()
+                    : $order->reserved_until
+                        && $order->reserved_until->isFuture()
+                        && $itemsCount > 0
+                        && $reservations->count() === $itemsCount
+                        && $reservations->every(fn (InventoryReservation $reservation): bool => $reservation->status === InventoryReservation::ACTIVE
+                            && $reservation->expires_at !== null
+                            && $reservation->expires_at->isFuture()
+                        );
 
                 if (! $reservationIsCurrent) {
                     $this->invalid('La reserva del pedido venció y no puede aprobarse.');
                 }
 
-                try {
-                    $this->inventory->consumeOrderReservation($order, $user);
-                } catch (InventoryException $e) {
-                    $this->invalid($e->getMessage());
+                if (! $order->isServiceOnly()) {
+                    try {
+                        $this->inventory->consumeOrderReservation($order, $user);
+                    } catch (InventoryException $e) {
+                        $this->invalid($e->getMessage());
+                    }
                 }
             }
             $order->update(['payment_status' => 'approved', 'paid_at' => $order->paid_at ?: now(), 'status' => 'confirmed', 'tracking_status' => 'confirmed']);
@@ -126,6 +131,7 @@ class OrderFulfillmentService
     {
         return DB::transaction(function () use ($order, $user, $observation) {
             $order = $this->lock($order);
+            $this->assertProductFulfillment($order);
             $from = $order->effectiveFulfillmentStatus();
             if ($from === Order::FULFILLMENT_READY) {
                 return $this->present($order);
@@ -150,6 +156,7 @@ class OrderFulfillmentService
     {
         return DB::transaction(function () use ($order, $user, $observation, $moneyReceived, $collectionMethod) {
             $order = $this->lock($order);
+            $this->assertProductFulfillment($order);
             if (! $order->isPickup()) {
                 $this->invalid('Solo un pedido con recojo en sede puede marcarse como recogido.');
             }
@@ -179,6 +186,7 @@ class OrderFulfillmentService
     {
         return DB::transaction(function () use ($order, $user, $observation) {
             $order = $this->lock($order);
+            $this->assertProductFulfillment($order);
             if ($order->delivery_flow_version) {
                 $delivery = OrderDelivery::where('order_id', $order->id)->lockForUpdate()->first();
                 if (! $delivery || $delivery->status !== OrderDelivery::DELIVERED) {
@@ -220,6 +228,7 @@ class OrderFulfillmentService
     {
         return DB::transaction(function () use ($order, $user, $observation, $deliveredAt) {
             $order = $this->lock($order);
+            $this->assertProductFulfillment($order);
             if (! $order->delivery_flow_version) {
                 $this->invalid('El pedido no pertenece al flujo de despacho vigente.');
             }
@@ -240,6 +249,7 @@ class OrderFulfillmentService
     {
         return DB::transaction(function () use ($order, $user, $reason) {
             $order = $this->lock($order);
+            $this->assertProductFulfillment($order);
             $from = $order->effectiveFulfillmentStatus();
             if ($from === Order::FULFILLMENT_CANCELED) {
                 return $this->present($order);
@@ -266,7 +276,9 @@ class OrderFulfillmentService
                 $this->inventory->returnOrderCancellation($order, $user);
             }
 
-            $this->handling->cancelForOrder($order, $user, $reason);
+            if (! $order->isServiceOnly()) {
+                $this->handling->cancelForOrder($order, $user, $reason);
+            }
             $order->update(['fulfillment_status' => Order::FULFILLMENT_CANCELED, 'status' => 'canceled', 'tracking_status' => 'canceled']);
             $this->record($order, $from, Order::FULFILLMENT_CANCELED, $user, $reason, ['inventory_was_consumed' => $this->inventory->orderHasConsumedReservation($order)]);
 
@@ -281,7 +293,8 @@ class OrderFulfillmentService
 
     public function present(Order $order): array
     {
-        $order->load(['user', 'items.product.images', 'items.warehouse', 'items.reservation', 'paymentSubmission:payment_submissions.id,payment_submissions.order_id,payment_submissions.status', 'paymentSubmissions:id,order_id,status', 'preparedBy:id,name', 'readyBy:id,name', 'deliveredBy:id,name', 'fulfillmentHistory.user:id,name', 'delivery:id,order_id,status']);
+        $order->load(['user', 'items.product.images', 'items.service:id,code,name', 'items.warehouse', 'items.reservation', 'paymentSubmission:payment_submissions.id,payment_submissions.order_id,payment_submissions.status', 'paymentSubmissions:id,order_id,status', 'preparedBy:id,name', 'readyBy:id,name', 'deliveredBy:id,name', 'fulfillmentHistory.user:id,name', 'delivery:id,order_id,status']);
+        $serviceOnly = $order->isServiceOnly();
         $state = $order->effectiveFulfillmentStatus();
         $legacy = ! $this->inventory->orderUsesReservationFlow($order);
         $canStart = $state === Order::FULFILLMENT_RESERVED && ($legacy || $order->payment_method === 'contra_entrega' || $order->payment_status === 'approved');
@@ -305,15 +318,15 @@ class OrderFulfillmentService
             ->unique()
             ->values();
         $hasExpiredReservation = $reservationStatuses->contains(InventoryReservation::EXPIRED);
-        $actions = ['approve_payment' => $state === Order::FULFILLMENT_RESERVED && $order->payment_method === 'transferencia' && $order->payment_status !== 'approved' && ! $hasPaymentSubmission && ! $hasExpiredReservation, 'start_preparation' => $canStart, 'mark_ready' => $canMarkReady, 'mark_ready_for_pickup' => $canMarkReady && $order->isPickup(), 'mark_picked_up' => $state === Order::FULFILLMENT_READY && $order->isPickup(), 'mark_delivered' => $state === Order::FULFILLMENT_READY && ! $order->isPickup() && ! $order->delivery_flow_version, 'manage_delivery' => $state === Order::FULFILLMENT_READY && ! $order->isPickup() && (bool) $order->delivery_flow_version, 'cancel' => in_array($state, [Order::FULFILLMENT_RESERVED, Order::FULFILLMENT_PREPARING, Order::FULFILLMENT_READY], true) && ! $hasDelivery];
+        $actions = ['approve_payment' => $state === Order::FULFILLMENT_RESERVED && $order->payment_method === 'transferencia' && $order->payment_status !== 'approved' && ! $hasPaymentSubmission && ! $hasExpiredReservation, 'start_preparation' => ! $serviceOnly && $canStart, 'mark_ready' => ! $serviceOnly && $canMarkReady, 'mark_ready_for_pickup' => ! $serviceOnly && $canMarkReady && $order->isPickup(), 'mark_picked_up' => ! $serviceOnly && $state === Order::FULFILLMENT_READY && $order->isPickup(), 'mark_delivered' => ! $serviceOnly && $state === Order::FULFILLMENT_READY && ! $order->isPickup() && ! $order->delivery_flow_version, 'manage_delivery' => ! $serviceOnly && $state === Order::FULFILLMENT_READY && ! $order->isPickup() && (bool) $order->delivery_flow_version, 'cancel' => ! $serviceOnly && in_array($state, [Order::FULFILLMENT_RESERVED, Order::FULFILLMENT_PREPARING, Order::FULFILLMENT_READY], true) && ! $hasDelivery];
 
         return ['order' => $order, 'fulfillment' => [
-            'status' => $state, 'label' => $this->label($state), 'actions' => $actions,
+            'status' => $state, 'label' => $serviceOnly ? 'Servicio pendiente de coordinación' : $this->label($state), 'service_execution_status' => $serviceOnly ? 'pending_outside_delivery_flow' : null, 'actions' => $actions,
             'preparing_at' => $order->preparing_at?->toIso8601String(), 'ready_at' => $order->ready_at?->toIso8601String(), 'delivered_at' => $order->delivered_at?->toIso8601String(),
             'ready_for_pickup_at' => $order->ready_for_pickup_at?->toIso8601String(), 'pickup_deadline_at' => $order->pickup_deadline_at?->toIso8601String(), 'picked_up_at' => $order->picked_up_at?->toIso8601String(), 'pickup_deadline_status' => $order->pickupDeadlineStatus(),
             'prepared_by' => $order->preparedBy, 'ready_by' => $order->readyBy, 'delivered_by' => $order->deliveredBy,
-            'payment_status' => $order->payment_status, 'reservation_status' => $reservationStatuses->count() === 1 ? $reservationStatuses->first() : ($reservationStatuses->isEmpty() ? ($legacy ? 'legacy' : 'none') : 'mixed'),
-            'warehouse' => $order->items->first()?->warehouse, 'expires_at' => $order->reserved_until?->toIso8601String(), 'history' => $order->fulfillmentHistory, 'picking_packing' => $handling,
+            'payment_status' => $order->payment_status, 'reservation_status' => $serviceOnly ? 'not_applicable' : ($reservationStatuses->count() === 1 ? $reservationStatuses->first() : ($reservationStatuses->isEmpty() ? ($legacy ? 'legacy' : 'none') : 'mixed')),
+            'warehouse' => $order->items->first(fn ($item) => $item->isProductLine())?->warehouse, 'expires_at' => $order->reserved_until?->toIso8601String(), 'history' => $order->fulfillmentHistory, 'picking_packing' => $handling,
         ]];
     }
 
@@ -412,5 +425,12 @@ class OrderFulfillmentService
     private function invalid(string $message): never
     {
         throw ValidationException::withMessages(['fulfillment' => [$message]]);
+    }
+
+    private function assertProductFulfillment(Order $order): void
+    {
+        if ($order->isServiceOnly()) {
+            $this->invalid('Los servicios permanecen pendientes de coordinación fuera del flujo de preparación y entrega.');
+        }
     }
 }

@@ -19,6 +19,8 @@ class CustomerOrderHistoryResource extends JsonResource
             'status' => $order->status,
             'tracking_status' => $order->tracking_status,
             'fulfillment_status' => $order->effectiveFulfillmentStatus(),
+            'service_only' => $order->isServiceOnly(),
+            'service_execution_status' => $order->isServiceOnly() ? 'pending_outside_delivery_flow' : null,
             'delivery_type' => $order->delivery_type,
             'pickup_branch_name_snapshot' => $order->pickup_branch_name_snapshot,
             'pickup_district_snapshot' => $order->pickup_district_snapshot,
@@ -29,9 +31,12 @@ class CustomerOrderHistoryResource extends JsonResource
             'shipping_amount' => self::decimalAmount($order->shipping_amount),
             'total' => self::decimalAmount($order->total),
             'items' => $order->items->map(static function (OrderItem $item): array {
-                $product = $item->product;
+                $product = $item->isProductLine() ? $item->product : null;
 
                 return [
+                    'line_type' => $item->line_type ?: 'product',
+                    'name' => $item->line_name,
+                    'code' => $item->line_code,
                     'quantity' => (int) $item->quantity,
                     'price' => self::decimalAmount($item->price),
                     'subtotal' => self::decimalAmount($item->subtotal),
@@ -39,6 +44,7 @@ class CustomerOrderHistoryResource extends JsonResource
                         'name' => $product->name,
                         'image_url' => $product->image_url,
                     ] : null,
+                    'service' => $item->isServiceLine() ? ['name' => $item->line_name, 'code' => $item->line_code] : null,
                 ];
             })->values()->all(),
         ];

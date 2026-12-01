@@ -76,7 +76,7 @@ class BillingOrderController extends Controller
             ])
             ->with(['user:id,name', 'electronicDocuments:id,order_id,draft_reference,document_type,status,version,prepared_at'])
             ->findOrFail($id);
-        $order->load(['items:id,order_id,product_name,quantity,regular_price,price,subtotal']);
+        $order->load(['items:id,order_id,line_type,service_id,line_name_snapshot,line_code_snapshot,product_name,quantity,regular_price,price,subtotal', 'items.service:id,code,name']);
 
         return new BillingOrderResource($order);
     }

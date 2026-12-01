@@ -13,9 +13,13 @@ class OrderItem extends Model
 
     protected $fillable = [
         'order_id',
+        'line_type',
         'product_id',
+        'service_id',
         'product_name',
         'product_sku_snapshot',
+        'line_name_snapshot',
+        'line_code_snapshot',
         'warehouse_id',
         'quantity',
         'price',
@@ -37,6 +41,39 @@ class OrderItem extends Model
     public function product()
     {
         return $this->belongsTo(Product::class);
+    }
+
+    public function service()
+    {
+        return $this->belongsTo(CatalogService::class, 'service_id');
+    }
+
+    public function getLineNameAttribute(): string
+    {
+        if ($this->line_name_snapshot || $this->product_name) {
+            return (string) ($this->line_name_snapshot ?: $this->product_name);
+        }
+
+        if ($this->isServiceLine()) {
+            return (string) ($this->service?->name ?: 'Servicio no disponible');
+        }
+
+        return (string) ($this->product?->name ?: 'Producto no disponible');
+    }
+
+    public function getLineCodeAttribute(): ?string
+    {
+        return $this->line_code_snapshot ?: $this->product_sku_snapshot ?: $this->service?->code;
+    }
+
+    public function isProductLine(): bool
+    {
+        return ($this->line_type ?: 'product') === 'product';
+    }
+
+    public function isServiceLine(): bool
+    {
+        return $this->line_type === 'service';
     }
 
     public function promotion()

@@ -41,10 +41,11 @@ export function summarizeOrderPriceSnapshots(items = []) {
 }
 
 export function applyCartPriceQuotes(items = [], quotes = []) {
-    const quotesByProduct = new Map(quotes.map(quote => [Number(quote?.product_id), quote]));
+    const key = quote => `${quote?.line_type || 'product'}:${Number(quote?.service_id ?? quote?.product_id)}`;
+    const quotesByProduct = new Map(quotes.map(quote => [key(quote), quote]));
 
     for (const item of items) {
-        const quote = quotesByProduct.get(Number(item.product_id));
+        const quote = quotesByProduct.get(`${item?.line_type || 'product'}:${Number(item?.service_id ?? item?.product_id)}`);
         const regular = Number(quote?.regular_price);
         const applied = Number(quote?.applied_price);
         if (!Number.isFinite(regular) || regular <= 0 || !Number.isFinite(applied) || applied <= 0 || applied > regular) continue;

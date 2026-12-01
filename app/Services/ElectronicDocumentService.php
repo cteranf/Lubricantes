@@ -91,7 +91,8 @@ class ElectronicDocumentService
                 $profile = BusinessProfile::query()->where('singleton_key', BusinessProfile::SINGLETON_KEY)->first();
                 abort_unless(in_array($order->requested_receipt_type, ['boleta', 'factura'], true), 422, 'El pedido no tiene una solicitud de comprobante boleta o factura que pueda preparar.');
                 $setting = $this->settings();
-                $items = $order->items()->orderBy('id')->get(['id', 'order_id', 'product_name', 'quantity', 'regular_price', 'price', 'subtotal', 'tax_snapshot']);
+                $items = $order->items()->orderBy('id')->get(['id', 'order_id', 'line_type', 'product_name', 'quantity', 'regular_price', 'price', 'subtotal', 'tax_snapshot']);
+                abort_if($items->contains(fn ($item): bool => ($item->line_type ?? 'product') === 'service'), 422, 'La preparación de documentos electrónicos todavía no admite líneas de servicios. No se creó ningún borrador fiscal.');
                 $seller = [
                     'commercial_name' => $profile?->commercial_name,
                     'legal_name' => $profile?->legal_name,

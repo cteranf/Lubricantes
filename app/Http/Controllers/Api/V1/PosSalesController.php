@@ -183,6 +183,8 @@ class PosSalesController extends Controller
             'version' => ['sometimes', 'integer', 'min:1'],
             'items' => ['required', 'array', 'min:1', 'max:100'],
             'items.*.product_id' => ['required', 'integer', 'distinct', 'exists:products,id'],
+            'items.*.service_id' => ['prohibited'],
+            'items.*.line_type' => ['nullable', 'not_in:service'],
             'items.*.quantity' => ['required', 'integer', 'min:1', 'max:100000'],
             'buyer' => ['required', 'array:type,name,document_type,document_number,phone,email'],
             'buyer.type' => ['required', 'in:occasional,identified'],

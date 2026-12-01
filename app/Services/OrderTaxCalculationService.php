@@ -39,8 +39,12 @@ class OrderTaxCalculationService
         }
 
         foreach ($items as $index => $item) {
+            $lineType = data_get($item, 'line_type', 'product');
             $product = data_get($item, 'product');
-            $affectation = is_object($product) ? $product->tax_affectation : data_get($item, 'tax_affectation');
+            $service = data_get($item, 'service');
+            $affectation = is_object($product)
+                ? $product->tax_affectation
+                : (is_object($service) ? $service->tax_affectation : data_get($item, 'tax_affectation'));
             $quantity = (int) data_get($item, 'quantity', 0);
             $appliedUnitMinor = $this->minor(data_get($item, 'price'));
             $regularUnitMinor = $this->minor(data_get($item, 'regular_price'));
@@ -53,7 +57,8 @@ class OrderTaxCalculationService
             $lineMissing = [];
             $affectationInfo = self::AFFECTATIONS[$affectation] ?? null;
             if (! $affectationInfo) {
-                $lineMissing[] = 'product_tax_affectation';
+                $missingKey = $lineType === 'service' ? 'service_tax_affectation' : 'product_tax_affectation';
+                $lineMissing[] = $missingKey;
                 $missing[] = 'items.'.$index.'.tax_affectation';
             }
             if (! $configured) {
@@ -87,7 +92,9 @@ class OrderTaxCalculationService
             $totals['gross_minor'] += $grossMinor;
             $totals['promotion_discount_minor'] += $discountLineMinor;
             $lineSnapshots[] = [
-                'product_id' => (int) data_get($product, 'id', data_get($item, 'product_id', 0)),
+                'line_type' => $lineType,
+                'product_id' => $lineType === 'product' ? (data_get($product, 'id') ?? data_get($item, 'product_id')) : null,
+                'service_id' => $lineType === 'service' ? (data_get($service, 'id') ?? data_get($item, 'service_id')) : null,
                 'calculation_status' => $lineMissing === [] ? 'complete' : 'pending_configuration',
                 'tax_affectation' => $affectationInfo ? ['code' => $affectation, 'label' => $affectationInfo['label']] : null,
                 'tax_rate_basis_points' => $affectationInfo && $affectationInfo['kind'] === 'taxable' ? $totalRateBps : 0,
@@ -102,7 +109,12 @@ class OrderTaxCalculationService
                 'tax' => $lineTax['tax_minor'] === null ? null : $this->money->fromMinor($lineTax['tax_minor']),
                 'igv' => $lineTax['igv_minor'] === null ? null : $this->money->fromMinor($lineTax['igv_minor']),
                 'ipm' => $lineTax['ipm_minor'] === null ? null : $this->money->fromMinor($lineTax['ipm_minor']),
-                'source' => ['price' => 'order_item.price', 'regular_price' => 'order_item.regular_price', 'subtotal' => 'order_item.subtotal', 'tax_affectation' => 'product.tax_affectation'],
+                'source' => [
+                    'price' => 'order_item.price',
+                    'regular_price' => 'order_item.regular_price',
+                    'subtotal' => 'order_item.subtotal',
+                    'tax_affectation' => 'order_item.tax_snapshot.tax_affectation',
+                ],
                 'missing_fields' => array_values(array_unique($lineMissing)),
             ];
         }

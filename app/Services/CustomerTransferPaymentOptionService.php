@@ -16,17 +16,21 @@ class CustomerTransferPaymentOptionService
         if ($order->payment_method !== 'transferencia' || $order->payment_status !== 'pending' || in_array($order->status, ['canceled', 'rejected', 'delivered'], true) || $order->tracking_status === 'picked_up') {
             $this->invalid();
         }
-        $items = $order->items()->with('currentReservation')->get();
+        $items = $order->items()->where('line_type', 'product')->with('currentReservation')->get();
         $itemCount = $items->count();
-        $allReservationsCurrent = $itemCount > 0
-            && $items->every(fn ($item): bool =>
-                $item->currentReservation instanceof InventoryReservation
+        $allReservationsCurrent = $itemCount === 0 && $order->isServiceOnly()
+            ? ! $order->reservations()->exists()
+            : $itemCount > 0
+            && $items->every(fn ($item): bool => $item->currentReservation instanceof InventoryReservation
                 && $item->currentReservation->status === InventoryReservation::ACTIVE
                 && $item->currentReservation->expires_at !== null
                 && $item->currentReservation->expires_at->isFuture()
             );
 
-        if (! $order->reserved_until || $order->reserved_until->isPast() || ! $allReservationsCurrent) {
+        $physicalReservationExpired = ! $order->isServiceOnly()
+            && (! $order->reserved_until || $order->reserved_until->isPast());
+
+        if ($physicalReservationExpired || ! $allReservationsCurrent) {
             $this->reservationExpired();
         }
     }

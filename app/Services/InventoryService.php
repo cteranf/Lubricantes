@@ -395,7 +395,11 @@ class InventoryService
             $processed = 0;
             $skipped = 0;
             $reservations = InventoryReservation::where('order_id', $order->id)->orderBy('id')->lockForUpdate()->get();
-            if ($reservations->count() !== $order->items()->count()) {
+            $productItemCount = $order->items()->where('line_type', 'product')->count();
+            if ($productItemCount === 0) {
+                return ['processed' => 0, 'skipped' => 0];
+            }
+            if ($reservations->count() !== $productItemCount) {
                 throw new InventoryException('El pedido no tiene todas sus reservas de inventario.');
             }
             $productIds = $reservations->pluck('product_id')->map(fn ($id) => (int) $id)->unique()->sort()->values();
@@ -699,6 +703,7 @@ class InventoryService
         return DB::transaction(function () use ($order, $user): array {
             $items = OrderItem::query()
                 ->where('order_id', $order->id)
+                ->where('line_type', 'product')
                 ->orderBy('id')
                 ->lockForUpdate()
                 ->get();
@@ -963,7 +968,7 @@ class InventoryService
             $this->reservationConflict('El caso de resolución no permite reasignar reservas.');
         }
 
-        $items = OrderItem::where('order_id', $order->id)->orderBy('id')->lockForUpdate()->get();
+        $items = OrderItem::where('order_id', $order->id)->where('line_type', 'product')->orderBy('id')->lockForUpdate()->get();
         if ($items->isEmpty()) {
             $this->reservationConflict('El pedido no tiene ítems para reasignar.');
         }
@@ -1127,7 +1132,7 @@ class InventoryService
     /** @return array<int, InventoryReservation>|null */
     private function coherentResolutionCaseReservations(int $orderId, int $caseId): ?array
     {
-        $items = OrderItem::where('order_id', $orderId)->orderBy('id')->get();
+        $items = OrderItem::where('order_id', $orderId)->where('line_type', 'product')->orderBy('id')->get();
         $all = InventoryReservation::where('order_id', $orderId)->orderBy('id')->get();
         $reservations = $all->where('resolution_case_id', $caseId)->values();
         if ($items->isEmpty() || $reservations->count() !== $items->count()) {

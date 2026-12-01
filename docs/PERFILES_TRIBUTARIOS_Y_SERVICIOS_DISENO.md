@@ -1,6 +1,6 @@
 # Perfiles tributarios y servicios — diseño técnico
 
-**Estado:** Etapa 1 implementada en `feature/business-tax-profiles`; las etapas de servicios, ventas mixtas y orden de trabajo siguen siendo propuestas. La validación funcional SQLite y MySQL/InnoDB se registra al final de la sección 4. La revisión visual QA fue parcial en un viewport aproximado de 700 px; escritorio ancho y teléfono quedan pendientes porque el control de viewport no estuvo disponible.
+**Estado de este diseño y del código al 2026-12-01:** Etapas 1 y 2 implementadas previamente. En `feature/service-order-lines`, la Etapa 3 está implementada y su cierre QA quedó registrado en §9.1: el checkout web admite servicios solos y pedidos mixtos, con cotización/snapshots en servidor e inventario solo para productos. POS/proformas, orden de trabajo y emisión electrónica para servicios siguen fuera de soporte.
 **Fuentes SUNAT consultadas:** 2026-12-01.
 **Modelo:** una instalación representa un negocio vendedor. No se propone multitenencia.
 
@@ -26,10 +26,11 @@ Este diseño separa hechos del código, resúmenes de orientación oficial y dec
 - Product contiene producto físico, precio y afectación. ProductPromotion y ProductPricingService resuelven promociones temporales.
 - PosSaleService construye borradores versionados y confirma pedido, pago, caja e inventario atómicamente. Las líneas y cotizaciones parten de product_id; la disponibilidad usa saldo físico menos reservas y la confirmación descuenta stock. POS_DISENO_TECNICO.md documenta los contratos y límites actuales.
 - PosSaleProforma guarda snapshot inmutable de una cotización; generar/imprimir no cobra ni reserva. CommercialOrderPdfService produce resumen y constancia privada; ambos son documentos comerciales, no fiscales.
-- No se encontró catálogo de servicios ni orden de trabajo. order_items.product_id es nullable por compatibilidad con productos eliminados (ON DELETE SET NULL), no por soporte de servicios. Checkout, POS, reservas, picking/packing, tracking y reportes todavía presuponen producto/almacén en numerosos caminos.
+- Existe catálogo independiente `services` (Etapa 2). La migración `2026_12_01_110000_add_service_lines_to_order_items.php` agrega discriminador, referencia nullable y snapshots; `product_id` sigue pudiendo ser null en líneas históricas por producto eliminado. Checkout web ya distingue servicios de productos. POS continúa limitado a productos y rechaza referencias de servicio.
+- Servicios no generan reservas, movimientos ni picking/packing. Los pedidos solo de servicios usan modalidad de recojo comercial, sin stock; su ejecución queda pendiente de coordinación fuera del flujo de entrega. En pedidos mixtos, el flujo físico opera solo sobre líneas de producto. No existe aún orden de trabajo.
 - El acceso se aplica en backend por roles y asignaciones. Admin, Facturación, Tesorería y cajero POS no son permisos intercambiables.
 
-**Integraciones futuras:** perfil y readiness documental; cálculo/snapshots por tipo de línea; pedidos y POS; proformas/PDFs; stock exclusivamente en bienes; permisos y orden de trabajo. Cada contrato se debe ampliar conservando los consumidores históricos de productos.
+**Integraciones pendientes:** vínculo de perfil tributario y readiness documental; selección de servicios en POS/proformas; orden de trabajo; soporte fiscal electrónico de servicios; materiales y modalidades especiales. Las líneas de checkout y snapshots tributarios por tipo se están incorporando en la Etapa 3. Cada consumidor debe conservar los contratos históricos de productos.
 
 ## 2. Matriz de regímenes
 
@@ -133,9 +134,9 @@ Cada pedido futuro debe congelar versión de perfil/régimen y fecha efectiva ju
 
 ## 5. Catálogo de servicios y materiales
 
-Proponer catálogo services: código único, nombre, descripción, precio, moneda, duración estimada opcional, estado, clasificación tributaria aprobada y timestamps. Sin existencias, almacén, SKU físico ni reservas. Promociones de servicios requieren una regla explícita compatible; no copiar automáticamente promociones de producto.
+Catálogo services: código único, nombre, descripción, precio, moneda, duración estimada opcional, estado, clasificación tributaria declarativa y timestamps. Sin existencias, almacén, SKU físico ni reservas. Promociones de servicios requieren una regla explícita compatible; no copiar automáticamente promociones de producto.
 
-**Etapa 2 implementada en `feature/service-catalog`:** catálogo administrativo independiente en `services`, con código único normalizado, nombre, descripción, precio final positivo en PEN con dos decimales, duración estimada opcional en minutos, estado y clasificación opcional 10/20/30. Las clasificaciones se registran sin inferencia y se identifican en la interfaz como declaración del catálogo; no certifican SUNAT ni aprobación contable. La lista busca por código/nombre, pagina en servidor y filtra activos/inactivos. La unicidad tiene índice de base de datos; altas/ediciones traducen la colisión concurrente a validación controlada. Solo administración activa puede consultar o modificar. No existe borrado físico en la API administrativa. Esta etapa no integra servicios en ventas, POS, pedidos, inventario, promociones ni documentos.
+**Etapa 2 implementada en `feature/service-catalog`:** catálogo administrativo independiente en `services`, con código único normalizado, nombre, descripción, precio final positivo en PEN con dos decimales, duración estimada opcional en minutos, estado y clasificación opcional 10/20/30. Las clasificaciones se registran sin inferencia y se identifican en la interfaz como declaración del catálogo; no certifican SUNAT ni aprobación contable. La lista busca por código/nombre, pagina en servidor y filtra activos/inactivos. La unicidad tiene índice de base de datos; altas/ediciones traducen la colisión concurrente a validación controlada. Solo administración activa puede consultar o modificar. No existe borrado físico en la API administrativa. Esta etapa no integra servicios en POS, promociones, orden de trabajo ni emisión fiscal.
 
 Materiales deben tener una sola vía de consumo:
 
@@ -145,11 +146,19 @@ Materiales deben tener una sola vía de consumo:
 
 ## 6. Venta de servicio y modelo de líneas
 
-Permitir en una fase posterior servicio independiente y líneas mixtas producto/servicio. Checkout/POS deben cotizar todo en backend; una línea servicio nunca crea reserva ni consume stock. Pagos, proformas y PDFs conservan sus contratos; la constancia requiere pago aprobado. Las proformas siguen siendo snapshots privados sin pago/stock.
+**Etapa 3 (alcance actual, parcial):** checkout web admite servicio independiente y líneas mixtas. Cada línea usa `line_type` explícito; producto y servicio son referencias mutuamente excluyentes en la base. Los payloads históricos que contienen solo `product_id` se normalizan como producto. Solo servicios activos se pueden añadir; cliente no puede enviar precio ni clasificación autoritativos. La cotización toma precio y afectación del catálogo del servidor; los precios, cantidad, nombre/código y tributación quedan en snapshots. Clasificación ausente sigue pendiente. Promociones siguen aplicándose solo a productos. Servicios no reservan ni consumen inventario.
 
-El esquema inicial de order_items.product_id es nullable solo para supervivencia al borrado del producto. El checkout exige items.*.product_id; POS normaliza IDs de producto, usa pricing de Product, obtiene balance físico/reservado y ejecuta InventoryService por todas sus líneas. Picking, tracking de reservas y reportes también esperan producto/almacén. Hay que adaptar cada consumidor antes de admitir servicio.
+Una venta solo de servicios se registra con `delivery_type=pickup` como **recojo comercial** para conservar el contrato del pedido, sin crear reserva ni picking. Su ejecución permanece pendiente fuera del flujo de entrega. En pedidos mixtos se mantiene la entrega/recojo del pedido para bienes; no afirma que el servicio se haya ejecutado. El detalle/seguimiento identifica las líneas y este estado separado. Los filtros y KPI operativos de preparación excluyen pedidos únicamente de servicios.
 
-Diseño recomendado: tipo discriminado line_type=product|service, product_id o service_id con XOR y FK; snapshot de nombre/código, unidad, cantidad, precio regular/aplicado, subtotal, descuentos/promoción, naturaleza y tributación. Mantener snapshots antiguos. OrderTaxCalculationService debe aceptar datos tributarios del snapshot sin requerir relación Product. Documentos electrónicos y PDFs leen snapshot de línea, no catálogo. Si el inventario de consumidores revela que ampliar OrderItem es demasiado invasivo, evaluar una tabla neutral de líneas; no mantener dos fuentes tributarias divergentes.
+Pedidos de cliente, seguimiento, listado y detalle administrativo, Recursos de Facturación y PDFs comerciales deben proyectar nombre/código de snapshots y no convertir una línea de servicio en producto. Pagos y refunds conservan sus servicios; los caminos de inventario operan únicamente sobre productos. Se permite solicitud comercial de boleta/factura en el checkout, pero `ElectronicDocumentService` rechaza preparar documentos cuando hay líneas de servicio, antes de crear un borrador fiscal. POS y proformas siguen rechazando servicios.
+
+La etapa no incluye selección de servicios en POS/proformas, trabajo ejecutado, materiales, paquetes, gratuidos ni descuentos/promociones de servicios. La constancia de pago continúa requiriendo aprobación financiera verificable; pagar un servicio no cambia su ejecución pendiente.
+
+La migración `database/migrations/2026_12_01_110000_add_service_lines_to_order_items.php` agrega `line_type`, `service_id`, `line_name_snapshot` y `line_code_snapshot`. `line_type` por defecto conserva filas anteriores como productos. Triggers en MySQL y SQLite fuerzan la referencia exclusiva producto/servicio. En MySQL se requieren triggers porque su motor no permite que un CHECK use `product_id` mientras la FK histórica mantiene `ON DELETE SET NULL`; se conserva la posibilidad de `product_id` null en filas históricas de productos eliminados. La FK a servicios restringe el borrado de referencias. El rollback se niega si hay líneas de servicio para evitar pérdida de referencias/snapshots.
+
+El checkout no confía en precio/total/clasificación del cliente y rechaza líneas con referencias ausentes, duplicadas, incompatibles o servicios inactivos. Los IDs de servicio se consultan con bloqueo durante la creación del pedido. Al cotizar se usa precio positivo vigente de catálogo; los productos conservan `ProductPricingService` y promociones. El frontend ofrece búsqueda de servicios activos en carrito; servicio solo fuerza recojo comercial en checkout. Ninguna de estas acciones altera inventario.
+
+POS/proformas continúan siendo product-only: `PosSaleController`/`PosSaleService` rechazan servicios explícitamente. La emisión electrónica de servicios continúa bloqueada; el documento debe explicar el bloqueo y no generar XML fiscal incompleto. Los PDFs comerciales se basan en snapshots; no tienen serie ni carácter tributario.
 
 ## 7. Orden de trabajo
 
@@ -173,12 +182,60 @@ Pendientes tributarios de emisión: servicios gratis/cortesías/garantía, paque
 | 0 Política | Aprobación del contador y negocio de actividad, régimen, servicios, materiales, descuentos/gratuidad y perfil faltante. | Ninguna. Matriz por caso y bloqueos explícitos. |
 | 1 Perfil | **Implementada en `feature/business-tax-profiles`:** declaración/versionado del régimen, vigencia, historial, permisos y auditoría. No conecta el régimen con readiness ni ventas. | Control singleton y eventos append-only de perfil. Sin columnas en orders en esta etapa. Pruebas SQLite y concurrencia MySQL/InnoDB indicadas en §4.6; revisión visual QA parcial a ~700 px, con escritorio ancho y teléfono pendientes por limitación de viewport. |
 | 2 Catálogo | **Implementada en `feature/service-catalog`:** gestión administrativa paginada, búsqueda, filtro de estado y clasificación declarativa opcional. No implica aprobación fiscal. | Tabla `services`, unicidad de código normalizado e índices. Sin stock/reservas ni vínculos a ventas. |
-| 3 Líneas/cotización | Tipo producto/servicio, pricing, snapshots tributarios y mix en checkout. | FK nullable service, discriminator, constraint XOR. Regresión checkout/productos, ofertas, importes, stock/reservas sólo producto, historial null. |
-| 4 POS/proformas | Servicio en cotización POS, caja y snapshot de proforma; confirmación atómica. | Extender snapshots POS/proforma; rollback completo, idempotencia/respuesta perdida, reserva web y última unidad; proforma sin cobro/stock. |
+| 3 Líneas/cotización | **Implementada y validada en `feature/service-order-lines`:** tipo producto/servicio, checkout web, cotización/snapshots, seguimiento y proyección administrativa; POS/proformas y emisión fiscal de servicios bloqueados. | Ver resultados de pruebas y QA visual en §9.1. La revisión visual de escritorio completo y teléfono queda pendiente por falta de control de viewport en la sesión disponible. |
+| 4 POS/proformas | Integrar servicio en cotización POS, caja y snapshot de proforma; confirmación atómica. | Extender snapshots POS/proforma; rollback completo, idempotencia/respuesta perdida, reserva web y última unidad; proforma sin cobro/stock. |
 | 5 Orden de trabajo | Responsable, vehículo opcional, estados y auditoría. | Tablas work orders/events/consumos si se aprueba. Permisos por sede, transiciones, no acoplar pago, material una sola vez. |
-| 6 Documentos | PDF comercial generalizado y readiness electrónico por snapshot/régimen. | Extensión de snapshots si se requiere. PDFs históricos, roles/privacidad, pagos aprobados, perfil/régimen y bloqueos; emisión técnica continúa separada. |
+| 6 Documentos | PDF comercial generalizado y readiness electrónico por snapshots/clasificación. | PDFs históricos, roles/privacidad, pagos aprobados, perfil/régimen y bloqueos; emisión técnica continúa separada y debe admitir servicios mediante alcance explícito. |
 
 Regresiones transversales: checkout, ofertas, reservas/inventario, POS/caja, pagos/Tesorería, proformas, PDFs, snapshots y permisos. Usar SQLite aislado para lógica compatible y MySQL/InnoDB desechable con conexión efectiva verificada para locks, constraints y concurrencia. No ejecutar migraciones en base normal.
+
+### 9.1 Cierre QA de Etapa 3 — `feature/service-order-lines` (2026-12-01)
+
+**Implementado y probado:**
+
+- El carrito permite agregar servicios activos por nombre/código. El servidor cotiza el precio y la clasificación configurada; precios, nombres, códigos y snapshots tributarios se conservan en la línea del pedido.
+- Pedido solo de servicios usa recojo comercial, importe de envío cero, y no crea reservas ni movimientos físicos. Pagar o completar el recojo no marca el trabajo ejecutado: la coordinación queda pendiente fuera del flujo disponible.
+- En pedidos mixtos, la promoción y los estados de inventario aplican solo a productos; el servicio conserva su línea y snapshot propio. La cancelación física devuelve únicamente los productos.
+- Corregida la vigencia de reserva física: los pedidos solo de servicios no reciben `reserved_until`; los caminos de selección, envío y aprobación de pagos no exigen una reserva de almacén inexistente. La expiración física no cancela ni bloquea estos pedidos.
+- Corregida la proyección del detalle administrativo: conserva `service_only`, muestra coordinación pendiente en pedidos solo de servicios y mixtos, y evita confundir pago/recojo de productos con ejecución del servicio.
+- La confirmación del cliente distingue los mensajes de recojo para productos, servicios y pedidos mixtos. Seguimiento muestra `Servicio pendiente de coordinación`; el PDF comercial usa snapshots de la venta.
+- La preparación electrónica rechaza líneas de servicio antes de crear documentos; POS/proformas permanecen limitados a productos.
+
+**Validaciones actuales de este cierre (`2026-12-01`):**
+
+- `ServiceOrderLinesTest`: 5 tests, 98 assertions. Incluye servicio solo, cero reservas/movimientos y stock, aprobación de transferencia tras avanzar el tiempo, expiración sin reserva, pedido mixto con promoción, reserva y consumo/restitución solo del producto, snapshots después de editar el catálogo, seguimiento/PDF comercial, estado administrativo y rechazo de preparación fiscal. El fixture del PDF contiene “Diagnóstico de alineación” para revisar caracteres acentuados.
+- `CommercialOrderPdfTest`: 6 tests, 66 assertions; `CommercialOrderPdfFrontendTest`: 1/30. El caso de constancia se generó con un registro financiero sintético aprobado; no se usó un voucher pendiente como pago.
+- `MySqlServiceOrderLinesConcurrencyTest`: 1 test, 21 assertions; detalle separado abajo.
+- `vendor/bin/pint --test` y `php -l` para los PHP modificados en este cierre pasaron; `git diff --check` pasó.
+
+**Evidencia previa conservada (no repetida):**
+
+- `OrderFulfillmentPhaseThreeBTest`: 21 tests, 413 assertions; `TreasuryPaymentRefundServiceTest`: 65/245; `CustomerPaymentSubmissionTest`: 34/359; `CustomerTransferPaymentOptionTest`: 20/125.
+- `OrderStabilizationTest`: 29/442 (compatibilidad con pedidos existentes); `AdminOrdersFrontendTest`: 11/521; `OrderSuccessFrontendContractTest`: 1/22.
+- `npm run build` completó con el aviso existente de `caniuse-lite` desactualizado y el de chunk grande. No se repitió: este cierre solo cambió PHP, plantillas Blade y documentación.
+- Las pruebas PHPUnit de la implementación se ejecutaron con `--no-configuration` y variables de entorno aisladas, porque en PHP 8.5 CLI la ruta de bootstrap de `phpunit.xml` no pasó `is_readable()` aunque el archivo existía y podía cargarse con `require`. No se cambió la configuración del proyecto.
+
+**Evidencia MySQL/InnoDB:**
+
+- El cierre anterior documentó que no había ejecutado la concurrencia MySQL durante su validación SQLite; no se toma ese informe como resultado aprobado.
+- En este cierre, como el cambio de `OrderController` afectó la ruta concurrente, se verificó desde Laravel `lubristore_service_order_lines_20261201_test`, MySQL 8.4.3 e InnoDB. Se ejecutó únicamente `MySqlServiceOrderLinesConcurrencyTest`: 1 test, 21 assertions, aprobado. La prueba recreó solo ese esquema dedicado y comprobó dos conexiones, el bloqueo real sobre la sede y una sola orden/línea de servicio sin reservas ni movimientos. No se tocó una base normal.
+
+**PDFs comerciales sintéticos inspeccionados:**
+
+- Se generaron el resumen y la constancia de un pedido solo de servicios pagado (S/ 179.80), y el resumen de un pedido mixto con promoción (producto: S/ 20.00 → S/ 15.00, 2 unidades; ahorro S/ 10.00; servicio S/ 35.50; total S/ 65.50; envío S/ 0.00). Se renderizaron para inspección visual junto con un resumen largo de cuatro páginas.
+- La inspección confirmó nombres y código de servicio, acentos, cantidades, precios aplicados, ahorro, envío en cero, total, aviso comercial y saltos de página. El resumen ahora titula su tabla “Detalle de líneas”, usa “Producto o servicio” y “Subtotal de líneas”, evitando referirse a productos inexistentes en pedidos de servicios. El aviso se presenta dentro del contenido de cada tipo de PDF. No se observaron referencias vacías a productos ni texto recortado en los documentos revisados.
+
+**Recorrido visual en instancia QA:** SQLite desechable cargada por Laravel, conexión y archivo efectivo comprobados desde Laravel, SQLite 3.54.1; switches `electronic_invoicing.enabled` y `electronic_invoicing.receipt_beta.enabled` apagados. Se usaron cuenta cliente y administrador sintéticas; no se contactó SUNAT.
+
+- Cliente: servicio agregado al carrito; checkout de servicio solo con recojo sin costo (S/ 49.00) y pedido mixto producto+servicio con promoción de S/ 120.00 a S/ 100.00, servicio de S/ 89.90, envío S/ 0.00 y total S/ 189.90. Confirmación mostró pago pendiente; seguimiento mostró `Servicio pendiente de coordinación`, separó el pago del trabajo y permitió descargar resumen comercial. No se realizó pago real.
+- Administración: listado diferenció `Servicio pendiente`; el detalle del pedido de servicio indicó que el pago no registra ejecución y mostró `No requiere inventario`. El detalle mixto indicó coordinación pendiente del servicio junto al progreso físico del producto. La acción de descarga del resumen estuvo disponible; la constancia explicó que no existía pago aprobado verificable.
+- La inspección de la interfaz se hizo en la ventana disponible de aproximadamente 703 × 768 px. No fue posible establecer los viewports de escritorio amplio ni de teléfono; esas dos revisiones visuales siguen pendientes. La inspección renderizada de PDFs descrita arriba es independiente de esos viewports. La instancia QA utilizada durante esta corrida ya no se considera persistente.
+
+**Refund de pedidos solo de servicios (QA focalizado):** con un pedido sintético de S/ 179.80, un pago aprobado verificable y el `fulfillment_status=reserved` explícito que asigna el checkout actual, `TreasuryPaymentRefundService::markPending()` devuelve el conflicto previsto en dos intentos. Ese estado operativo no terminal bloquea la solicitud financiera, aunque el pedido no tenga reservas físicas. No cambia pedido, pago ni timestamps; no crea `PaymentRefund`, asiento de refund, historial, reserva o movimiento; y no altera saldos ni `products.stock`. La constancia privada sigue disponible y presenta S/ 179.80 aprobados/netos, S/ 0.00 devueltos y “Pago completo”. La prueba usa una SQLite de QA separada, verificada desde Laravel; no acredita concurrencia MySQL ni modifica documentos reales.
+
+El límite proviene del contrato vigente: el servicio financiero exige un pedido cancelado, no entregado, con evidencia de compensación coherente. El flujo actual de `OrderFulfillmentService::cancelFulfillment()` rechaza explícitamente pedidos solo de servicios porque no participan en preparación/entrega. Por ello, hoy no existe un recorrido operativo soportado para cancelar y luego reembolsar estos pedidos. No se cambió la política ni se fabricó un estado cancelado en los datos de prueba; para admitirlo hará falta definir y probar un flujo explícito de cancelación/reembolso de servicios.
+
+**Pendiente:** no existe orden de trabajo ni transición que declare ejecutado el servicio; no se seleccionan servicios en POS/proformas ni se emiten electrónicamente. La revisión visual de la interfaz a escritorio amplio y teléfono queda pendiente. El contrato general de refunds conserva su suite aprobada indicada arriba; el caso de servicio solo se verificó con la regresión focalizada descrita en esta sección.
 
 ## 10. Decisiones de fases posteriores (no bloquean etapa 1)
 

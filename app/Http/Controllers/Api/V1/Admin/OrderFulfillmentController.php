@@ -8,6 +8,7 @@ use App\Models\Order;
 use App\Models\OrderHandlingItem;
 use App\Services\OrderFulfillmentService;
 use Illuminate\Http\Request;
+use Illuminate\Validation\ValidationException;
 
 class OrderFulfillmentController extends Controller
 {
@@ -21,13 +22,19 @@ class OrderFulfillmentController extends Controller
             'items' => fn ($items) => $items->select([
                 'order_items.id',
                 'order_items.order_id',
+                'order_items.line_type',
                 'order_items.product_id',
+                'order_items.service_id',
                 'order_items.product_name',
+                'order_items.line_name_snapshot',
+                'order_items.line_code_snapshot',
+                'order_items.product_sku_snapshot',
                 'order_items.warehouse_id',
                 'order_items.quantity',
                 'order_items.price',
             ]),
             'items.product:id,name',
+            'items.service:id,code,name',
             'items.warehouse:id,name',
             'items.reservation:inventory_reservations.id,inventory_reservations.order_item_id,inventory_reservations.status',
         ]);
@@ -85,7 +92,7 @@ class OrderFulfillmentController extends Controller
     public function readyForPickup(Request $request, Order $order)
     {
         if (! $order->isPickup()) {
-            throw \Illuminate\Validation\ValidationException::withMessages(['fulfillment' => ['Solo los pedidos con recojo en sede usan esta acción.']]);
+            throw ValidationException::withMessages(['fulfillment' => ['Solo los pedidos con recojo en sede usan esta acción.']]);
         }$data = $this->note($request);
 
         return response()->json($this->fulfillment->markAsReady($order, $request->user(), $data['observation'] ?? null));

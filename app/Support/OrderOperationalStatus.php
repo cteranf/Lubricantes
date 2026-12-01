@@ -3,6 +3,7 @@
 namespace App\Support;
 
 use App\Models\Order;
+use App\Models\OrderHandlingIncident;
 use Illuminate\Database\Eloquent\Builder;
 
 /**
@@ -69,7 +70,8 @@ final class OrderOperationalStatus
             return;
         }
 
-        $query->whereRaw('('.self::sqlExpression().') = ?', [$status]);
+        $query->whereRaw('NOT ('.self::serviceOnlySql().')')
+            ->whereRaw('('.self::sqlExpression().') = ?', [$status]);
     }
 
     /** @return array{total:int, reserved:int, preparing:int, ready:int, with_incidents:int} */
@@ -78,6 +80,7 @@ final class OrderOperationalStatus
         $expression = self::sqlExpression();
         $counts = (clone $query)
             ->reorder()
+            ->whereRaw('NOT ('.self::serviceOnlySql().')')
             ->selectRaw(
                 'COUNT(*) AS total, '
                 .'COALESCE(SUM(CASE WHEN ('.$expression.') = ? THEN 1 ELSE 0 END), 0) AS reserved, '
@@ -87,7 +90,7 @@ final class OrderOperationalStatus
                 .'SELECT 1 FROM order_handling_incidents AS active_order_incidents '
                 .'WHERE active_order_incidents.order_id = orders.id AND active_order_incidents.status = ?'
                 .') THEN 1 ELSE 0 END), 0) AS with_incidents',
-                [Order::FULFILLMENT_RESERVED, Order::FULFILLMENT_PREPARING, Order::FULFILLMENT_READY, \App\Models\OrderHandlingIncident::OPEN]
+                [Order::FULFILLMENT_RESERVED, Order::FULFILLMENT_PREPARING, Order::FULFILLMENT_READY, OrderHandlingIncident::OPEN]
             )
             ->first();
 
@@ -102,7 +105,13 @@ final class OrderOperationalStatus
 
     public static function applyActiveOperationalFilter(Builder $query): void
     {
-        $query->whereRaw('('.self::sqlExpression().") IN ('reserved', 'preparing', 'ready')");
+        $query->whereRaw('NOT ('.self::serviceOnlySql().')')
+            ->whereRaw('('.self::sqlExpression().") IN ('reserved', 'preparing', 'ready')");
+    }
+
+    private static function serviceOnlySql(): string
+    {
+        return "EXISTS (SELECT 1 FROM order_items AS service_lines WHERE service_lines.order_id = orders.id AND service_lines.line_type = 'service') AND NOT EXISTS (SELECT 1 FROM order_items AS product_lines WHERE product_lines.order_id = orders.id AND product_lines.line_type = 'product')";
     }
 
     private static function sqlExpression(): string

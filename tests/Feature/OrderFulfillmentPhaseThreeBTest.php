@@ -14,6 +14,7 @@ use App\Models\PaymentSubmission;
 use App\Models\Product;
 use App\Models\User;
 use App\Models\WarehouseInventory;
+use App\Services\InventoryReservationExpirationService;
 use App\Services\InventoryService;
 use App\Services\OrderFulfillmentService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -124,7 +125,7 @@ class OrderFulfillmentPhaseThreeBTest extends TestCase
             ->assertJsonPath('order.payment_submission_status', null)
             ->assertJsonPath('order.items.0.reservation.status', InventoryReservation::EXPIRED);
 
-        $expiration = app(\App\Services\InventoryReservationExpirationService::class);
+        $expiration = app(InventoryReservationExpirationService::class);
         $firstRun = $expiration->expireDueReservations($order->id);
         $this->assertSame(1, $firstRun['processed']);
         $releasedInventory = $this->inventory($product)->fresh();
@@ -163,7 +164,7 @@ class OrderFulfillmentPhaseThreeBTest extends TestCase
         ]);
 
         $beforeReserved = (int) $this->inventory($product)->reserved_quantity;
-        $result = app(\App\Services\InventoryReservationExpirationService::class)->expireDueReservations($order->id);
+        $result = app(InventoryReservationExpirationService::class)->expireDueReservations($order->id);
         $this->assertSame(1, $result['skipped']);
         $this->assertDatabaseHas('inventory_reservations', ['order_id' => $order->id, 'status' => InventoryReservation::ACTIVE]);
         $this->assertSame($beforeReserved, (int) $this->inventory($product)->fresh()->reserved_quantity);
@@ -443,17 +444,21 @@ class OrderFulfillmentPhaseThreeBTest extends TestCase
         $json = $response->json();
 
         $this->assertSame([
-            'id', 'user', 'items', 'payment_method', 'payment_status', 'delivery_type',
+            'id', 'service_only', 'user', 'items', 'payment_method', 'payment_status', 'delivery_type',
             'has_payment_submission', 'payment_submission_status', 'pickup_branch_name_snapshot',
             'pickup_address_snapshot', 'pickup_district_snapshot', 'pickup_business_hours_snapshot',
             'pickup_instructions_snapshot', 'shipping_info', 'shipping_district_snapshot',
             'shipping_zone_name_snapshot', 'shipping_amount', 'shipping_estimated_days_min_snapshot',
             'shipping_estimated_days_max_snapshot',
         ], array_keys($json['order']));
+        $this->assertFalse($json['order']['service_only']);
         $this->assertSame(['name'], array_keys($json['order']['user']));
         $this->assertSame([
-            'id', 'product', 'warehouse', 'reservation', 'quantity', 'price',
+            'id', 'line_type', 'name', 'code', 'product', 'service', 'warehouse', 'reservation', 'quantity', 'price',
         ], array_keys($json['order']['items'][0]));
+        $this->assertSame('product', $json['order']['items'][0]['line_type']);
+        $this->assertSame($product->name, $json['order']['items'][0]['name']);
+        $this->assertNull($json['order']['items'][0]['service']);
         $this->assertSame(['name'], array_keys($json['order']['items'][0]['product']));
         $this->assertSame($product->name, $json['order']['items'][0]['product']['name']);
         $this->assertSame(['name'], array_keys($json['order']['items'][0]['warehouse']));

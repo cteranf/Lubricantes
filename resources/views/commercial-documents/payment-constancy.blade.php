@@ -19,6 +19,7 @@
         .summary td { padding: 6px 2px; }
         .total { font-weight: bold; font-size: 12px; border-top: 2px solid #1e3a8a; }
         .status { margin-top: 12px; padding: 9px; border: 1px solid #cbd5e1; background: #f8fafc; }
+        .commercial-notice { margin: 0 0 12px; padding: 7px 9px; border: 1px solid #f0c2b4; background: #fff7f4; color: #992b0d; font-size: 9px; font-weight: bold; }
     </style>
 </head>
 <body>
@@ -27,6 +28,7 @@
         <div class="muted">{{ $seller?->legal_name ?: 'Razón social: No registrada' }} · Identificación: {{ $seller?->tax_id_number ?: 'No registrada' }}</div>
     </header>
     <h1>Constancia comercial de pagos · Pedido #{{ $order->id }}</h1>
+    <div class="commercial-notice">Documento comercial. No es un comprobante de pago tributario</div>
     <p><strong>Cliente (cuenta actual):</strong> {{ $order->user?->name ?: 'No registrado' }} · <strong>Fecha del pedido:</strong> {{ $order->created_at?->timezone(config('app.timezone'))->format('d/m/Y H:i') ?: 'No registrada' }}</p>
     <p><strong>Estado:</strong> {{ $paymentProgressLabel }}</p>
     <p>Este documento informa los pagos aprobados y verificables registrados para el pedido. No reemplaza un comprobante tributario.</p>

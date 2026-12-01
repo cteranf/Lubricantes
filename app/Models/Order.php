@@ -168,6 +168,25 @@ class Order extends Model
         return $this->hasMany(OrderItem::class);
     }
 
+    public function hasProductLines(): bool
+    {
+        return $this->relationLoaded('items')
+            ? $this->items->contains(fn (OrderItem $item): bool => $item->isProductLine())
+            : $this->items()->where('line_type', 'product')->exists();
+    }
+
+    public function hasServiceLines(): bool
+    {
+        return $this->relationLoaded('items')
+            ? $this->items->contains(fn (OrderItem $item): bool => $item->isServiceLine())
+            : $this->items()->where('line_type', 'service')->exists();
+    }
+
+    public function isServiceOnly(): bool
+    {
+        return $this->hasServiceLines() && ! $this->hasProductLines();
+    }
+
     public function electronicDocuments()
     {
         return $this->hasMany(ElectronicDocument::class)->orderByDesc('id');

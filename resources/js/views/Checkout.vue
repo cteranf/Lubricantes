@@ -7,9 +7,10 @@
                     <section>
                         <h2 class="mb-4 text-lg font-bold">Modalidad de entrega</h2>
                         <div class="grid gap-3 sm:grid-cols-2">
-                            <button type="button" class="min-h-16 rounded-xl border p-4 text-left" :class="form.delivery_type === 'delivery' ? 'border-blue-600 bg-blue-50 text-blue-800' : 'border-slate-200'" @click="selectDelivery('delivery')"><i class="pi pi-truck mr-2"></i><b>Envío a domicilio</b></button>
+                            <button type="button" class="min-h-16 rounded-xl border p-4 text-left disabled:cursor-not-allowed disabled:opacity-50" :class="form.delivery_type === 'delivery' ? 'border-blue-600 bg-blue-50 text-blue-800' : 'border-slate-200'" :disabled="serviceOnly" @click="selectDelivery('delivery')"><i class="pi pi-truck mr-2"></i><b>Envío a domicilio</b></button>
                             <button type="button" class="min-h-16 rounded-xl border p-4 text-left disabled:cursor-not-allowed disabled:opacity-50" :class="form.delivery_type === 'pickup' ? 'border-blue-600 bg-blue-50 text-blue-800' : 'border-slate-200'" :disabled="!pickupAvailable" aria-describedby="pickup-availability-message" @click="selectDelivery('pickup')"><i class="pi pi-map-marker mr-2"></i><b>Recojo en sede</b></button>
                         </div>
+                        <p v-if="serviceOnly" class="rounded-lg bg-blue-50 p-3 text-sm text-blue-900">Los pedidos solo de servicios se registran como recojo comercial. La ejecución se coordina por separado; no se reserva inventario.</p>
                         <div id="pickup-availability-message" class="mt-3 text-sm" aria-live="polite">
                             <p v-if="loadingPickupBranches" class="text-slate-500"><i class="pi pi-spin pi-spinner mr-2"></i>Consultando sedes de recojo…</p>
                             <div v-else-if="pickupBranchesError" class="flex flex-wrap items-center gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-red-800"><span>No pudimos consultar las sedes de recojo. Intenta nuevamente.</span><button type="button" class="min-h-10 font-bold underline" @click="loadPickupBranches">Reintentar</button></div>
@@ -142,9 +143,9 @@
                 <aside class="bg-slate-50 p-5 md:p-8">
                     <h2 class="mb-5 text-lg font-bold">Tu pedido</h2>
                     <div class="max-h-64 space-y-3 overflow-y-auto">
-                        <div v-for="item in cartStore.items" :key="item.product_id" class="flex items-start justify-between gap-3 text-sm">
+                        <div v-for="item in cartStore.items" :key="cartLineKey(item)" class="flex items-start justify-between gap-3 text-sm">
                             <span class="flex min-w-0 items-start gap-2">
-                                <img v-if="item.image" :src="item.image" :srcset="item.image_srcset" :sizes="item.image_sizes || '160px'" :width="item.image_dimensions?.width" :height="item.image_dimensions?.height" :alt="item.name" loading="lazy" class="h-10 w-10 shrink-0 rounded object-contain">
+                                <img v-if="item.line_type !== 'service' && item.image" :src="item.image" :srcset="item.image_srcset" :sizes="item.image_sizes || '160px'" :width="item.image_dimensions?.width" :height="item.image_dimensions?.height" :alt="item.name" loading="lazy" class="h-10 w-10 shrink-0 rounded object-contain">
                                 <span class="min-w-0">
                                     <span class="block">{{ item.quantity }}× {{ item.name }}</span>
                                     <span class="mt-1 flex flex-wrap items-center gap-x-2 text-xs">
@@ -198,6 +199,7 @@ import api from '@/api';
 import AppLayout from '@/layouts/AppLayout.vue';
 import { useAuthStore } from '@/stores/auth';
 import { useCartStore } from '@/stores/cart';
+import { cartLineKey } from '@/stores/cart';
 import { cartItemPriceBreakdown, summarizeCartPrices } from '@/utils/cartPricing.mjs';
 
 const cartStore = useCartStore();
@@ -237,6 +239,7 @@ const loadingPaymentMethods = ref(true);
 const checkoutTokenValue = ref(checkoutToken());
 
 const selectedBranch = computed(() => pickupBranches.value.find(branch => branch.id === form.value.pickup_branch_id));
+const serviceOnly = computed(() => cartStore.items.length > 0 && cartStore.items.every(item => item.line_type === 'service'));
 const pickupAvailable = computed(() => pickupBranchesLoaded.value && !pickupBranchesError.value && pickupBranches.value.length > 0);
 const canSubmitDelivery = computed(() => form.value.delivery_type === 'delivery' && Boolean(form.value.address_id && quote.value?.has_coverage && !quoteLoading.value));
 const canSubmitPickup = computed(() => form.value.delivery_type === 'pickup' && pickupAvailable.value && Boolean(selectedBranch.value));
@@ -254,6 +257,7 @@ const toMinor = value => { const [whole = '0', decimal = ''] = String(value ?? '
 const fromMinor = value => `${Math.floor(value / 100)}.${String(value % 100).padStart(2, '0')}`;
 const money = value => fromMinor(toMinor(value));
 const lineMoney = (price, quantity) => fromMinor(toMinor(price) * quantity);
+const checkoutLines = () => cartStore.items.map(item => ({ line_type: item.line_type || 'product', ...(item.line_type === 'service' ? { service_id: item.service_id } : { product_id: item.product_id }), quantity: item.quantity }));
 
 function checkoutToken() {
     let token = sessionStorage.getItem('checkout:idempotency-token');
@@ -299,7 +303,7 @@ async function startNewPurchase() {
     if (startingNewPurchase.value || !cartStore.items.length) return;
     startingNewPurchase.value = true;
     try {
-        const response = await api.post('/cart', { items: cartStore.items.map(item => ({ product_id: item.product_id, quantity: item.quantity })) });
+        const response = await api.post('/cart', { items: checkoutLines() });
         cartStore.applyPriceQuotes(response.data?.items);
         const invalidItem = response.data?.items?.find(item => !item.available);
         if (invalidItem || response.data?.valid === false) {
@@ -377,7 +381,7 @@ async function refreshTaxPreview(shippingAmount = form.value.delivery_type === '
     taxPreviewError.value = '';
     try {
         const response = (await api.post('/cart', {
-            items: cartStore.items.map(item => ({ product_id: item.product_id, quantity: item.quantity })),
+            items: checkoutLines(),
             shipping_amount: money(shippingAmount),
         })).data;
         if (request !== taxQuoteRequest) return;
@@ -417,7 +421,7 @@ async function submitOrder(isRetry = false) {
             expected_total: money(quotedTotal.value),
             ...(acceptedPriceConfirmationToken.value ? { price_confirmation_token: acceptedPriceConfirmationToken.value } : {}),
             ...((acceptedTaxQuoteToken.value || taxQuoteToken.value) ? { tax_quote_token: acceptedTaxQuoteToken.value || taxQuoteToken.value } : {}),
-            items: cartStore.items.map(item => ({ product_id: item.product_id, quantity: item.quantity })),
+            items: checkoutLines(),
             address_id: form.value.delivery_type === 'delivery' ? form.value.address_id : null,
             shipping_info: form.value.delivery_type === 'delivery' ? {} : { phone: form.value.phone },
             payment_method: form.value.payment_method,
@@ -443,7 +447,7 @@ async function submitOrder(isRetry = false) {
                 if (body.tax_preview) taxPreview.value = body.tax_preview;
                 if (body.tax_quote_token) taxQuoteToken.value = body.tax_quote_token;
                 cartStore.applyPriceQuotes((body.items || []).map(line => ({
-                    product_id: line.product_id,
+                    line_type: line.line_type || 'product', product_id: line.product_id, service_id: line.service_id,
                     regular_price: line.regular_price,
                     applied_price: line.price,
                 })));
@@ -456,7 +460,7 @@ async function submitOrder(isRetry = false) {
                 const body = orderError.response.data;
                 taxPreview.value = body.tax_preview || null;
                 taxQuoteToken.value = body.tax_quote_token || null;
-                cartStore.applyPriceQuotes((body.items || []).map(line => ({ product_id: line.product_id, regular_price: line.regular_price, applied_price: line.price })));
+                cartStore.applyPriceQuotes((body.items || []).map(line => ({ line_type: line.line_type || 'product', product_id: line.product_id, service_id: line.service_id, regular_price: line.regular_price, applied_price: line.price })));
                 acceptedTaxQuoteToken.value = null;
                 priceChangePrompt.value = {
                     kind: 'tax',
@@ -585,11 +589,12 @@ function acceptUpdatedPrice() {
 }
 
 watch(() => form.value.address_id, addressId => requestQuote(addressId));
-watch(() => cartStore.items.map(item => `${item.product_id}:${item.quantity}`).join('|'), () => { if (!quoteLoading.value) void refreshTaxPreview(); });
+watch(() => cartStore.items.map(item => `${cartLineKey(item)}:${item.quantity}`).join('|'), () => { if (serviceOnly.value && form.value.delivery_type !== 'pickup') selectDelivery('pickup'); if (!quoteLoading.value) void refreshTaxPreview(); });
 watch(() => addressForm.value.department_id, async id => { addressForm.value.province_id = null; addressForm.value.district_id = null; await loadProvinces(id); });
 watch(() => addressForm.value.province_id, async id => { addressForm.value.district_id = null; await loadDistricts(id); });
 onMounted(() => {
     loadReceiptOptions();
+    if (serviceOnly.value) form.value.delivery_type = 'pickup';
     loadPaymentMethods(form.value.delivery_type);
     if (authStore.isAuthenticated) Promise.all([loadPickupBranches(), loadAddresses(), loadDepartments()]);
     else { loadingPickupBranches.value = false; addressesLoading.value = false; }
