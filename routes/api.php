@@ -33,6 +33,7 @@ use App\Http\Controllers\Api\V1\Admin\ProductReviewSettingsController;
 use App\Http\Controllers\Api\V1\Admin\ProvinceController as AdminProvinceController;
 use App\Http\Controllers\Api\V1\Admin\ShippingRateController as AdminShippingRateController;
 use App\Http\Controllers\Api\V1\Admin\ShippingZoneController as AdminShippingZoneController;
+use App\Http\Controllers\Api\V1\Admin\ServiceCatalogController;
 use App\Http\Controllers\Api\V1\Admin\TerritoryImportController as AdminTerritoryImportController;
 use App\Http\Controllers\Api\V1\Admin\UserController as AdminUserController;
 use App\Http\Controllers\Api\V1\Admin\WarehouseController as AdminWarehouseController;
@@ -328,6 +329,8 @@ Route::prefix('v1')->group(function () {
             Route::delete('/brands/{brand}/image', [AdminBrandController::class, 'removeImage'])->name('brands.image.destroy');
             Route::patch('/brands/{brand}/status', [AdminBrandController::class, 'status'])->name('brands.status');
             Route::apiResource('brands', AdminBrandController::class)->only(['index', 'show', 'store', 'update', 'destroy']);
+            Route::patch('/services/{service}/status', [ServiceCatalogController::class, 'status'])->name('services.status');
+            Route::apiResource('services', ServiceCatalogController::class)->only(['index', 'show', 'store', 'update']);
             Route::get('/payment-settings', [PaymentSettingController::class, 'show'])->name('payment-settings.show');
             Route::put('/payment-settings', [PaymentSettingController::class, 'update'])->name('payment-settings.update');
             Route::get('/business-profile', [BusinessProfileController::class, 'show'])->name('business-profile.show');

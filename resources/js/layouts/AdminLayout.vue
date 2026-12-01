@@ -128,6 +128,7 @@ const adminNavigationGroups = [
         { label: 'Promociones', to: '/admin/product-promotions', icon: 'pi pi-tag' },
         { label: 'Opiniones', to: '/admin/product-reviews', icon: 'pi pi-star' },
         { label: 'Categorías', to: '/admin/categories', icon: 'pi pi-tags' },
+        { label: 'Servicios', to: '/admin/services', icon: 'pi pi-wrench' },
         { label: 'Marcas', to: '/admin/brands', icon: 'pi pi-bookmark' },
     ] },
     { id: 'inventory', label: 'Inventario y logística', icon: 'pi pi-warehouse', children: [

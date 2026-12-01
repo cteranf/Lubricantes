@@ -22,7 +22,7 @@ Los informes documentan capacidades y pruebas, no autorizan producción ni demue
 
 ## Perfiles tributarios y servicios
 
-- [Diseño técnico de perfiles tributarios y catálogo de servicios](PERFILES_TRIBUTARIOS_Y_SERVICIOS_DISENO.md): Etapa 1 implementa el perfil tributario declarado, versionado y auditable del negocio; catálogo de servicios, venta mixta, materiales y órdenes de trabajo siguen como diseño futuro. El perfil no certifica elegibilidad ni habilita capacidades fiscales.
+- [Diseño técnico de perfiles tributarios y catálogo de servicios](PERFILES_TRIBUTARIOS_Y_SERVICIOS_DISENO.md): Etapa 1 implementa el perfil tributario declarado, versionado y auditable del negocio y Etapa 2 el catálogo administrativo independiente de servicios. Ninguna de estas etapas certifica elegibilidad ni habilita capacidades fiscales; venta mixta, materiales y órdenes de trabajo siguen como diseño futuro.
 
 ## Inventario, pagos y datos comerciales
 

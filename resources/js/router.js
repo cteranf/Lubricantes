@@ -72,6 +72,7 @@ const routes = [
     { path: '/admin/shipping', component: () => import('@/views/admin/ShippingZones.vue'), meta: { requiresAdmin: true } },
     { path: '/admin/inventory', component: () => import('@/views/admin/Inventory.vue'), meta: { requiresAdmin: true } },
     { path: '/admin/categories', component: () => import('@/views/admin/Categories.vue'), meta: { requiresAdmin: true } },
+    { path: '/admin/services', name: 'admin-services', component: () => import('@/views/admin/Services.vue'), meta: { requiresAdmin: true } },
     { path: '/admin/brands', component: () => import('@/views/admin/Brands.vue'), meta: { requiresAdmin: true } },
     { path: '/admin/news', component: () => import('@/views/admin/News.vue'), meta: { requiresAdmin: true } },
     { path: '/admin/sliders', component: AdminSliders, meta: { requiresAdmin: true } },

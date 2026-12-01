@@ -135,6 +135,8 @@ Cada pedido futuro debe congelar versión de perfil/régimen y fecha efectiva ju
 
 Proponer catálogo services: código único, nombre, descripción, precio, moneda, duración estimada opcional, estado, clasificación tributaria aprobada y timestamps. Sin existencias, almacén, SKU físico ni reservas. Promociones de servicios requieren una regla explícita compatible; no copiar automáticamente promociones de producto.
 
+**Etapa 2 implementada en `feature/service-catalog`:** catálogo administrativo independiente en `services`, con código único normalizado, nombre, descripción, precio final positivo en PEN con dos decimales, duración estimada opcional en minutos, estado y clasificación opcional 10/20/30. Las clasificaciones se registran sin inferencia y se identifican en la interfaz como declaración del catálogo; no certifican SUNAT ni aprobación contable. La lista busca por código/nombre, pagina en servidor y filtra activos/inactivos. La unicidad tiene índice de base de datos; altas/ediciones traducen la colisión concurrente a validación controlada. Solo administración activa puede consultar o modificar. No existe borrado físico en la API administrativa. Esta etapa no integra servicios en ventas, POS, pedidos, inventario, promociones ni documentos.
+
 Materiales deben tener una sola vía de consumo:
 
 1. Si se venden al cliente, son líneas producto normales y el pedido/POS descuenta stock una vez. La orden de trabajo solo referencia esas líneas.
@@ -170,7 +172,7 @@ Pendientes tributarios de emisión: servicios gratis/cortesías/garantía, paque
 |---|---|---|
 | 0 Política | Aprobación del contador y negocio de actividad, régimen, servicios, materiales, descuentos/gratuidad y perfil faltante. | Ninguna. Matriz por caso y bloqueos explícitos. |
 | 1 Perfil | **Implementada en `feature/business-tax-profiles`:** declaración/versionado del régimen, vigencia, historial, permisos y auditoría. No conecta el régimen con readiness ni ventas. | Control singleton y eventos append-only de perfil. Sin columnas en orders en esta etapa. Pruebas SQLite y concurrencia MySQL/InnoDB indicadas en §4.6; revisión visual QA parcial a ~700 px, con escritorio ancho y teléfono pendientes por limitación de viewport. |
-| 2 Catálogo | CRUD de servicios con clasificación aprobada y búsquedas. | Tabla services, unique code e índices. Sin stock/reservas; roles y validación. |
+| 2 Catálogo | **Implementada en `feature/service-catalog`:** gestión administrativa paginada, búsqueda, filtro de estado y clasificación declarativa opcional. No implica aprobación fiscal. | Tabla `services`, unicidad de código normalizado e índices. Sin stock/reservas ni vínculos a ventas. |
 | 3 Líneas/cotización | Tipo producto/servicio, pricing, snapshots tributarios y mix en checkout. | FK nullable service, discriminator, constraint XOR. Regresión checkout/productos, ofertas, importes, stock/reservas sólo producto, historial null. |
 | 4 POS/proformas | Servicio en cotización POS, caja y snapshot de proforma; confirmación atómica. | Extender snapshots POS/proforma; rollback completo, idempotencia/respuesta perdida, reserva web y última unidad; proforma sin cobro/stock. |
 | 5 Orden de trabajo | Responsable, vehículo opcional, estados y auditoría. | Tablas work orders/events/consumos si se aprueba. Permisos por sede, transiciones, no acoplar pago, material una sola vez. |
