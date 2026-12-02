@@ -3,9 +3,11 @@
 namespace Tests\Feature;
 
 use App\Models\Branch;
+use App\Models\CatalogService;
 use App\Models\InventoryMovement;
 use App\Models\Order;
 use App\Models\OrderItem;
+use App\Models\OrderServiceExecutionEvent;
 use App\Models\PaymentTransaction;
 use App\Models\PosCashierAssignment;
 use App\Models\PosCashMovement;
@@ -30,7 +32,7 @@ use Tests\TestCase;
 #[Group('mysql')]
 class MySqlPosCashSalesConcurrencyTest extends TestCase
 {
-    private const DATABASE = 'lubristore_pos_cash_sales_20261128_test';
+    private const DATABASE = 'lubristore_pos_services_20261202_test';
 
     private string $directory;
 
@@ -118,6 +120,62 @@ class MySqlPosCashSalesConcurrencyTest extends TestCase
         $this->assertSame(1, InventoryMovement::query()->where('reference_type', 'pos_sale')->count());
     }
 
+    public function test_concurrent_confirmations_of_a_service_only_sale_charge_once_without_inventory_effects(): void
+    {
+        [$warehouse, $product] = $this->warehouseAndProduct(2);
+        $stockBefore = (int) $product->fresh()->stock;
+        $balance = WarehouseInventory::query()->where('warehouse_id', $warehouse->id)->where('product_id', $product->id)->firstOrFail();
+        $physicalBefore = (int) $balance->quantity;
+        $reservedBefore = (int) $balance->reserved_quantity;
+        $serviceCode = 'MYSQL-POS-SVC-'.Str::upper(Str::random(8));
+        $service = CatalogService::query()->create([
+            'code' => $serviceCode,
+            'normalized_code' => $serviceCode,
+            'name' => 'Servicio de carrera QA', 'price' => '35.00', 'currency' => 'PEN', 'is_active' => true,
+        ]);
+        [$cashier, $register, $session, $draft, $confirmation] = $this->saleFixture(
+            $warehouse,
+            $product,
+            '35.00',
+            additionalItems: [['line_type' => 'service', 'service_id' => $service->id, 'quantity' => 1]],
+            productOnly: false,
+        );
+        $first = $this->startWorker('confirm', 'hold', $register->id, $session->id, $draft->id, $cashier->id, $warehouse->id, [], $confirmation, 'service-a');
+        $firstIdentity = json_decode($this->waitForFile('service-a.ready'), true, flags: JSON_THROW_ON_ERROR);
+        $second = $this->startWorker('confirm', 'run', $register->id, $session->id, $draft->id, $cashier->id, $warehouse->id, [], $confirmation, 'service-b', 'start');
+        $secondIdentity = json_decode($this->waitForFile('service-b.ready'), true, flags: JSON_THROW_ON_ERROR);
+        $this->assertNotSame($firstIdentity['connection_id'], $secondIdentity['connection_id']);
+        touch($this->path('start'));
+        $this->waitForFile('service-b.started');
+        $this->waitForLockWait($this->observer(), $secondIdentity['connection_id'], $firstIdentity['connection_id'], 'pos_registers');
+        touch($this->path('release'));
+        $first->wait();
+        $second->wait();
+        $a = $this->workerResult($first, 'service-a');
+        $b = $this->workerResult($second, 'service-b');
+
+        $this->assertTrue($a['ok']);
+        $this->assertTrue($b['ok']);
+        $this->assertSame($a['order_id'], $b['order_id']);
+        $this->assertFalse($a['recovered']);
+        $this->assertTrue($b['recovered']);
+        $order = Order::query()->findOrFail($a['order_id']);
+        $serviceLine = OrderItem::query()->where('order_id', $order->id)->where('line_type', 'service')->sole();
+        $this->assertSame('service', $serviceLine->line_type);
+        $this->assertDatabaseHas('order_service_execution_events', [
+            'order_item_id' => $serviceLine->id,
+            'to_status' => OrderServiceExecutionEvent::NOT_STARTED,
+            'event_type' => 'registered_at_checkout',
+        ]);
+        $this->assertSame(1, Order::query()->where('sales_channel', 'pos')->count());
+        $this->assertSame(1, PaymentTransaction::query()->where('order_id', $order->id)->where('transaction_type', 'payment')->count());
+        $this->assertSame(1, PosCashMovement::query()->where('order_id', $order->id)->where('kind', 'sale')->count());
+        $this->assertSame(0, InventoryMovement::query()->where('reference_type', 'pos_sale')->count());
+        $this->assertSame($stockBefore, (int) $product->fresh()->stock);
+        $this->assertSame($physicalBefore, (int) $balance->fresh()->quantity);
+        $this->assertSame($reservedBefore, (int) $balance->fresh()->reserved_quantity);
+    }
+
     public function test_two_pos_registers_compete_for_the_last_unreserved_unit(): void
     {
         [$warehouse, $product] = $this->warehouseAndProduct(1);
@@ -155,7 +213,8 @@ class MySqlPosCashSalesConcurrencyTest extends TestCase
         $branch->update(['is_active' => true, 'allows_pickup' => true, 'serves_public' => true]);
         $warehouse->update(['is_active' => true]);
         $product = $this->productWithStock($warehouse, 1);
-        [$cashier, $register, $session, $draft, $confirmation] = $this->saleFixture($warehouse, $product, '10.00');
+        $service = $this->createService('Mixed checkout race service');
+        [$cashier, $register, $session, $draft, $confirmation] = $this->saleFixture($warehouse, $product, '25.00', additionalItems: [['line_type' => 'service', 'service_id' => $service->id, 'quantity' => 1]]);
         $customer = User::factory()->create(['role' => 'customer', 'is_active' => true]);
         $checkout = [
             'user_id' => (int) $customer->id,
@@ -182,6 +241,13 @@ class MySqlPosCashSalesConcurrencyTest extends TestCase
         $this->assertSame(422, $web['status'], json_encode($web, JSON_THROW_ON_ERROR));
         $this->assertSame(1, Order::query()->count());
         $this->assertSame('pos', Order::query()->sole()->sales_channel);
+        $order = Order::query()->sole();
+        $this->assertSame(2, OrderItem::query()->where('order_id', $order->id)->count());
+        $serviceLine = OrderItem::query()->where('order_id', $order->id)->where('line_type', 'service')->sole();
+        $this->assertDatabaseHas('order_service_execution_events', ['order_item_id' => $serviceLine->id, 'to_status' => OrderServiceExecutionEvent::NOT_STARTED]);
+        $this->assertSame(1, PaymentTransaction::query()->where('order_id', $order->id)->count());
+        $this->assertSame(1, PosCashMovement::query()->where('order_id', $order->id)->where('kind', 'sale')->count());
+        $this->assertSame(1, InventoryMovement::query()->where('reference_type', 'pos_sale')->where('reference_id', (string) $order->id)->count());
         $this->assertSame(0, DB::table('inventory_reservations')->count());
         $this->assertSame(0, (int) WarehouseInventory::query()->where('warehouse_id', $warehouse->id)->where('product_id', $product->id)->value('quantity'));
         $this->assertSame(0, (int) WarehouseInventory::query()->where('warehouse_id', $warehouse->id)->where('product_id', $product->id)->value('reserved_quantity'));
@@ -190,7 +256,14 @@ class MySqlPosCashSalesConcurrencyTest extends TestCase
     public function test_pos_sale_and_close_serialize_and_close_counts_the_committed_sale(): void
     {
         [$warehouse, $product] = $this->warehouseAndProduct(2);
-        [$cashier, $register, $session, $draft, $confirmation] = $this->saleFixture($warehouse, $product, '20.00', '25.00');
+        $service = $this->createService('Mixed sale close race service');
+        [$cashier, $register, $session, $draft, $confirmation] = $this->saleFixture(
+            $warehouse,
+            $product,
+            '25.00',
+            '10.00',
+            [['line_type' => 'service', 'service_id' => $service->id, 'quantity' => 1]],
+        );
         $sale = $this->startWorker('confirm', 'hold', $register->id, $session->id, $draft->id, $cashier->id, $warehouse->id, [$product->id], $confirmation, 'sale-a');
         $saleIdentity = json_decode($this->waitForFile('sale-a.ready'), true, flags: JSON_THROW_ON_ERROR);
         $closePayload = ['counted_cash' => '35.00', 'closing_reason' => null, 'idempotency_key' => (string) Str::uuid()];
@@ -212,6 +285,22 @@ class MySqlPosCashSalesConcurrencyTest extends TestCase
         $this->assertSame('35.00', $closeResult['expected_cash']);
         $this->assertSame('sale', PosCashMovement::query()->where('session_id', $session->id)->where('kind', 'sale')->sole()->kind);
         $this->assertSame(PosSaleDraft::CONFIRMED, $draft->fresh()->status);
+        $order = Order::query()->where('sales_channel', 'pos')->sole();
+        $this->assertSame(2, OrderItem::query()->where('order_id', $order->id)->count());
+        $serviceLine = OrderItem::query()->where('order_id', $order->id)->where('line_type', 'service')->sole();
+        $this->assertDatabaseHas('order_service_execution_events', ['order_item_id' => $serviceLine->id, 'to_status' => OrderServiceExecutionEvent::NOT_STARTED]);
+        $this->assertSame(1, PaymentTransaction::query()->where('order_id', $order->id)->count());
+        $this->assertSame(1, InventoryMovement::query()->where('reference_type', 'pos_sale')->where('reference_id', (string) $order->id)->count());
+
+        $recovery = $this->startWorker('confirm', 'run', $register->id, $session->id, $draft->id, $cashier->id, $warehouse->id, [$product->id], $confirmation, 'closed-recovery');
+        $recovered = $this->workerResult($recovery, 'closed-recovery');
+        $this->assertTrue($recovered['ok']);
+        $this->assertTrue($recovered['recovered']);
+        $this->assertSame($order->id, $recovered['order_id']);
+        $this->assertSame(1, Order::query()->where('sales_channel', 'pos')->count());
+        $this->assertSame(1, PaymentTransaction::query()->where('order_id', $order->id)->count());
+        $this->assertSame(1, PosCashMovement::query()->where('order_id', $order->id)->where('kind', 'sale')->count());
+        $this->assertSame(1, InventoryMovement::query()->where('reference_type', 'pos_sale')->where('reference_id', (string) $order->id)->count());
     }
 
     public function test_pos_sale_migration_rollback_and_reapply_preserve_existing_order_lines(): void
@@ -227,7 +316,10 @@ class MySqlPosCashSalesConcurrencyTest extends TestCase
             'price' => '9.00', 'regular_price' => '9.00', 'subtotal' => '27.00',
         ]);
         $migration = 'database/migrations/2026_11_28_080000_create_pos_sale_drafts.php';
+        $proformaMigration = 'database/migrations/2026_11_28_210000_create_pos_sale_proformas.php';
 
+        $this->assertSame(0, Artisan::call('migrate:rollback', ['--path' => $proformaMigration, '--force' => true]), Artisan::output());
+        $this->assertFalse(Schema::hasTable('pos_sale_proformas'));
         $this->assertSame(0, Artisan::call('migrate:rollback', ['--path' => $migration, '--force' => true]), Artisan::output());
         $this->assertFalse(Schema::hasTable('pos_sale_drafts'));
         $this->assertFalse(Schema::hasColumn('order_items', 'product_sku_snapshot'));
@@ -238,6 +330,8 @@ class MySqlPosCashSalesConcurrencyTest extends TestCase
         $this->assertTrue(Schema::hasTable('pos_sale_drafts'));
         $this->assertTrue(Schema::hasColumn('order_items', 'product_sku_snapshot'));
         $this->assertDatabaseHas('order_items', ['id' => $item->id, 'product_name' => 'Histórico QA', 'quantity' => 3, 'subtotal' => '27.00']);
+        $this->assertSame(0, Artisan::call('migrate', ['--path' => $proformaMigration, '--force' => true]), Artisan::output());
+        $this->assertTrue(Schema::hasTable('pos_sale_proformas'));
     }
 
     private function warehouseAndProduct(int $quantity): array
@@ -258,7 +352,7 @@ class MySqlPosCashSalesConcurrencyTest extends TestCase
         return $product->fresh();
     }
 
-    private function saleFixture(Warehouse $warehouse, Product $product, string $cashReceived, string $openingCash = '0.00'): array
+    private function saleFixture(Warehouse $warehouse, Product $product, string $cashReceived, string $openingCash = '0.00', array $additionalItems = [], bool $productOnly = true): array
     {
         $suffix = Str::lower(Str::random(8));
         $admin = User::factory()->create(['role' => 'admin', 'is_active' => true]);
@@ -267,13 +361,27 @@ class MySqlPosCashSalesConcurrencyTest extends TestCase
         PosCashierAssignment::query()->create(['register_id' => $register->id, 'user_id' => $cashier->id, 'assigned_by' => $admin->id, 'is_active' => true, 'assigned_at' => now()]);
         $session = app(PosCashSessionService::class)->open($register, $cashier, $openingCash, (string) Str::uuid());
         $draft = app(PosSaleService::class)->create($session, $cashier, [
-            'idempotency_key' => (string) Str::uuid(), 'items' => [['product_id' => $product->id, 'quantity' => 1]],
+            'idempotency_key' => (string) Str::uuid(), 'items' => array_merge($productOnly ? [['product_id' => $product->id, 'quantity' => 1]] : [], $additionalItems),
             'buyer' => ['type' => 'occasional'],
         ]);
         $quote = app(PosSaleService::class)->show((int) $draft->id, $cashier);
         $confirm = ['version' => (int) $draft->version, 'accepted_quote_hash' => $quote['quote_hash'], 'cash_received' => $cashReceived, 'idempotency_key' => (string) Str::uuid()];
 
         return [$cashier, $register, $session, $draft, $confirm];
+    }
+
+    private function createService(string $name): CatalogService
+    {
+        $code = 'MYSQL-POS-SVC-'.Str::upper(Str::random(8));
+
+        return CatalogService::query()->create([
+            'code' => $code,
+            'normalized_code' => $code,
+            'name' => $name,
+            'price' => '15.00',
+            'currency' => 'PEN',
+            'is_active' => true,
+        ]);
     }
 
     private function startWorker(string $action, string $mode, int $registerId, int $sessionId, int $draftId, int $cashierId, int $warehouseId, array $productIds, array $payload, string $label, string $start = '-'): Process
@@ -340,6 +448,7 @@ class MySqlPosCashSalesConcurrencyTest extends TestCase
 
     private function workerResult(Process $process, string $label): array
     {
+        $process->wait();
         $this->assertSame(0, $process->getExitCode(), $process->getErrorOutput());
 
         return json_decode($this->waitForFile($label.'.result'), true, flags: JSON_THROW_ON_ERROR);

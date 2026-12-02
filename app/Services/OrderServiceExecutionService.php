@@ -44,8 +44,10 @@ class OrderServiceExecutionService
             if (! $item->isServiceLine()) {
                 $this->invalid('La ejecución solo se registra para líneas de servicio.');
             }
-            if (in_array($order->status, ['canceled', 'rejected', 'delivered'], true)
-                || in_array($order->fulfillment_status, [Order::FULFILLMENT_CANCELED, Order::FULFILLMENT_DELIVERED], true)) {
+            $posServiceExecutionAfterCounterPickup = $order->sales_channel === 'pos' && $order->status === 'delivered';
+            if (in_array($order->status, ['canceled', 'rejected'], true)
+                || (! $posServiceExecutionAfterCounterPickup && $order->status === 'delivered')
+                || $order->fulfillment_status === Order::FULFILLMENT_CANCELED) {
                 $this->invalid('No se puede actualizar la ejecución de un pedido finalizado.');
             }
 

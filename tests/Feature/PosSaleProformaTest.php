@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\Branch;
+use App\Models\CatalogService;
 use App\Models\InventoryMovement;
 use App\Models\Order;
 use App\Models\PaymentTransaction;
@@ -23,6 +24,52 @@ use Tests\TestCase;
 class PosSaleProformaTest extends TestCase
 {
     use RefreshDatabase;
+
+    public function test_mixed_proforma_snapshots_service_and_promotional_product_without_sale_effects(): void
+    {
+        [$cashier, $session, $product, $balance] = $this->cashierSession();
+        $service = CatalogService::query()->create(['code' => 'PROFORMA-SVC-QA', 'normalized_code' => 'PROFORMA-SVC-QA', 'name' => 'Cambio de filtro ágil', 'price' => '25.00', 'currency' => 'PEN', 'is_active' => true]);
+        ProductPromotion::query()->create(['product_id' => $product->id, 'promotion_price' => '8.00', 'starts_at' => now()->subMinute(), 'ends_at' => now()->addHour(), 'is_active' => true]);
+        Sanctum::actingAs($cashier);
+        $created = $this->postJson("/api/v1/pos/sessions/{$session->id}/sales", [
+            'idempotency_key' => (string) Str::uuid(),
+            'items' => [
+                ['line_type' => 'product', 'product_id' => $product->id, 'quantity' => 2],
+                ['line_type' => 'service', 'service_id' => $service->id, 'quantity' => 1],
+            ],
+            'buyer' => ['type' => 'occasional'],
+        ])->assertCreated()->assertJsonPath('data.quote.total', '41.00');
+        $draftId = (int) $created->json('data.id');
+        $before = ['stock' => $product->fresh()->stock, 'physical' => $balance->fresh()->quantity,
+            'reserved' => $balance->fresh()->reserved_quantity, 'orders' => Order::query()->count(),
+            'payments' => PaymentTransaction::query()->count(), 'movements' => InventoryMovement::query()->count(),
+            'cash_sales' => PosCashMovement::query()->where('kind', 'sale')->count()];
+        $proforma = $this->postJson("/api/v1/pos/sales/{$draftId}/proformas", [
+            'version' => 1, 'quote_hash' => $created->json('data.quote_hash'), 'idempotency_key' => (string) Str::uuid(),
+        ])->assertCreated()->assertJsonPath('data.snapshot.quote.lines.0.line_type', 'product')
+            ->assertJsonPath('data.snapshot.quote.lines.0.price', '8.00')
+            ->assertJsonPath('data.snapshot.quote.lines.1.line_type', 'service')
+            ->assertJsonPath('data.snapshot.quote.total', '41.00');
+        $proformaId = (int) $proforma->json('data.id');
+        $product->update(['price' => '15.00']);
+        $service->update(['name' => 'Servicio renombrado', 'price' => '40.00', 'is_active' => false]);
+
+        foreach (['a4', '80mm', '58mm'] as $format) {
+            $preview = $this->get("/api/v1/pos/proformas/{$proformaId}/preview?format={$format}")->assertOk()
+                ->assertSeeText('Producto: '.$product->name)->assertSeeText('Servicio: Cambio de filtro ágil')
+                ->assertSee('Promoción aplicada')->assertSee('S/ 41.00')->assertDontSee('Servicio renombrado');
+            $pdf = $this->get("/api/v1/pos/proformas/{$proformaId}/pdf?format={$format}")->assertOk()->getContent();
+            $this->assertStringStartsWith('%PDF', $pdf);
+            $this->assertStringContainsString('Proforma', $preview->getContent());
+        }
+        $this->assertSame($before['stock'], $product->fresh()->stock);
+        $this->assertSame($before['physical'], $balance->fresh()->quantity);
+        $this->assertSame($before['reserved'], $balance->fresh()->reserved_quantity);
+        $this->assertSame($before['orders'], Order::query()->count());
+        $this->assertSame($before['payments'], PaymentTransaction::query()->count());
+        $this->assertSame($before['movements'], InventoryMovement::query()->count());
+        $this->assertSame($before['cash_sales'], PosCashMovement::query()->where('kind', 'sale')->count());
+    }
 
     public function test_occasional_and_edited_buyer_payloads_can_be_saved_quoted_and_used_for_proformas(): void
     {

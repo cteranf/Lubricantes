@@ -12,7 +12,9 @@ export function normalizePosBuyer(buyer) {
 
 export function buildPosSaleDraftPayload({ items, buyer, receipt }) {
     return {
-        items: items.map(({ product_id, quantity }) => ({ product_id, quantity: Number(quantity) })),
+        items: items.map((line) => line.line_type === 'service'
+            ? { line_type: 'service', service_id: Number(line.service_id ?? line.id), quantity: Number(line.quantity) }
+            : { line_type: 'product', product_id: Number(line.product_id ?? line.id), quantity: Number(line.quantity) }),
         buyer: normalizePosBuyer(buyer),
         receipt_request: receipt?.requested ? {
             requested: true,

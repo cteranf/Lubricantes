@@ -45,6 +45,17 @@ class PosCashSalesFrontendTest extends TestCase
         $this->assertStringContainsString('closing_reason', $sales);
     }
 
+    public function test_confirmed_sale_refreshes_its_state_without_nesting_the_busy_action(): void
+    {
+        $sales = file_get_contents(resource_path('js/views/PosSales.vue'));
+
+        $this->assertStringContainsString('async function loadDraft(id)', $sales);
+        $this->assertStringContainsString('async function openDraft(id) { await action(() => loadDraft(id)); }', $sales);
+        $this->assertStringContainsString('await loadDraft(id); await loadDrafts(); await loadRegisters();', $sales);
+        $this->assertStringContainsString("v-if=\"activeDraft.status === 'confirmed'\"", $sales);
+        $this->assertStringContainsString('@click="newSale">Iniciar nueva venta', $sales);
+    }
+
     public function test_pos_draft_requests_use_the_canonical_buyer_object_payload(): void
     {
         $sales = file_get_contents(resource_path('js/views/PosSales.vue'));
@@ -123,5 +134,20 @@ class PosCashSalesFrontendTest extends TestCase
         $this->assertStringContainsString('/sales/{draft}/proformas', $routes);
         $this->assertStringContainsString('/proformas/{proforma}/pdf', $routes);
         $this->assertStringContainsString("Route::middleware('pos_cashier')->prefix('pos')", $routes);
+    }
+
+    public function test_pos_sale_screen_distinguishes_service_lines_and_never_labels_payment_as_execution(): void
+    {
+        $sales = file_get_contents(resource_path('js/views/PosSales.vue'));
+        $payload = file_get_contents(resource_path('js/utils/posSalePayload.mjs'));
+        $document = file_get_contents(resource_path('views/pos/proformas/_document.blade.php'));
+
+        $this->assertStringContainsString('Agregar productos o servicios', $sales);
+        $this->assertStringContainsString("line.line_type === 'service'", $sales);
+        $this->assertStringContainsString('el cobro no significa que el trabajo se haya realizado', $sales);
+        $this->assertStringContainsString("{ line_type: 'service', service_id:", $payload);
+        $this->assertStringContainsString("'Servicio: ' : 'Producto: '", $document);
+        $this->assertStringContainsString('Subtotal de líneas', $document);
+        $this->assertStringContainsString('Solo se generan proformas', file_get_contents(app_path('Services/PosSaleService.php')));
     }
 }

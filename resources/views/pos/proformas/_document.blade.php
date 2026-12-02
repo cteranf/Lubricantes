@@ -49,16 +49,16 @@
     </table>
     <p class="warning">{{ $snapshot['price_and_stock_notice'] }}</p>
     @if ($snapshot['tax_notice']) <p class="warning">{{ $snapshot['tax_notice'] }}</p> @endif
-    <h2>Productos</h2>
+    <h2>Detalle de productos y servicios</h2>
     @if ($format === 'a4')
-        <table class="items"><thead><tr><th>Producto</th><th>Cant.</th><th>Precio unitario</th><th>Importe</th></tr></thead><tbody>
+        <table class="items"><thead><tr><th>Tipo y descripción</th><th>Cant.</th><th>Precio unitario</th><th>Importe</th></tr></thead><tbody>
         @foreach ($quote['lines'] as $line)
-            <tr class="line"><td>{{ $line['name'] }}<br><span class="muted">SKU {{ $line['sku'] }}</span>
-                @if ((float) $line['regular_price'] > (float) $line['price'])
+            <tr class="line"><td><strong>{{ ($line['line_type'] ?? 'product') === 'service' ? 'Servicio' : 'Producto' }}:</strong> {{ $line['name'] }}<br><span class="muted">{{ ($line['line_type'] ?? 'product') === 'service' ? 'Código' : 'SKU' }} {{ $line['code'] ?? $line['sku'] ?? 'No registrado' }}</span>
+                @if (($line['line_type'] ?? 'product') === 'product' && (float) $line['regular_price'] > (float) $line['price'])
                     <br><span class="muted">Precio regular S/ {{ number_format((float) $line['regular_price'], 2) }} · Promoción aplicada</span>
                 @endif
             </td><td>{{ $line['quantity'] }}</td><td>
-                @if ((float) $line['regular_price'] > (float) $line['price'])
+                @if (($line['line_type'] ?? 'product') === 'product' && (float) $line['regular_price'] > (float) $line['price'])
                     <del>S/ {{ number_format((float) $line['regular_price'], 2) }}</del><br>
                 @endif
                 S/ {{ number_format((float) $line['price'], 2) }}
@@ -67,14 +67,14 @@
         </tbody></table>
     @else
         @foreach ($quote['lines'] as $line)
-            <div class="line" style="border-bottom:1px dashed #94a3b8;padding:7px 0"><strong>{{ $line['name'] }}</strong><br><span class="muted">SKU {{ $line['sku'] }} · {{ $line['quantity'] }} × S/ {{ number_format((float) $line['price'], 2) }}</span>
-                @if ((float) $line['regular_price'] > (float) $line['price'])
+            <div class="line" style="border-bottom:1px dashed #94a3b8;padding:7px 0"><strong>{{ ($line['line_type'] ?? 'product') === 'service' ? 'Servicio: ' : 'Producto: ' }}{{ $line['name'] }}</strong><br><span class="muted">{{ ($line['line_type'] ?? 'product') === 'service' ? 'Código' : 'SKU' }} {{ $line['code'] ?? $line['sku'] ?? 'No registrado' }} · {{ $line['quantity'] }} × S/ {{ number_format((float) $line['price'], 2) }}</span>
+                @if (($line['line_type'] ?? 'product') === 'product' && (float) $line['regular_price'] > (float) $line['price'])
                     <br><del>S/ {{ number_format((float) $line['regular_price'], 2) }}</del> · Promoción aplicada
                 @endif
                 <br><strong>S/ {{ number_format((float) $line['subtotal'], 2) }}</strong></div>
         @endforeach
     @endif
-    <div class="totals"><p>Subtotal de productos <strong style="float:right">S/ {{ number_format((float) $quote['subtotal'], 2) }}</strong></p>
+    <div class="totals"><p>Subtotal de líneas <strong style="float:right">S/ {{ number_format((float) $quote['subtotal'], 2) }}</strong></p>
         @if ((float) $quote['shipping_amount'] > 0)
             <p>Envío <strong style="float:right">S/ {{ number_format((float) $quote['shipping_amount'], 2) }}</strong></p>
         @endif

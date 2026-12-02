@@ -188,10 +188,6 @@ class InventoryService
     {
         $this->requireOuterTransaction();
         $ids = collect($productIds)->map(fn ($id) => (int) $id)->unique()->sort()->values();
-        if ($ids->isEmpty()) {
-            throw new InventoryException('La venta POS no contiene productos.');
-        }
-
         // Web checkout locks its pickup branch before warehouses. Lock the POS
         // branch at the same point in the shared order so its order FK insert
         // cannot deadlock against a checkout waiting for warehouse stock.
@@ -228,7 +224,7 @@ class InventoryService
             ])
             ->concat($ids->map(fn (int $productId) => ['warehouse_id' => $warehouseId, 'product_id' => $productId]));
         $inventories = $this->balanceLocks->lock($pairs);
-        $products = Product::query()->whereIn('id', $ids)->where('is_active', true)
+        $products = $ids->isEmpty() ? collect() : Product::query()->whereIn('id', $ids)->where('is_active', true)
             ->orderBy('id')->lockForUpdate()->with('activePromotion')->get()->keyBy('id');
         if ($products->count() !== $ids->count()) {
             throw new InventoryException('Uno de los productos ya no está disponible.');

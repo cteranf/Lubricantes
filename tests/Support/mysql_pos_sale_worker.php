@@ -25,7 +25,9 @@ DB::purge('mysql');
 
 try {
     $database = DB::connection('mysql')->selectOne('SELECT DATABASE() AS name')->name;
-    if (DB::connection('mysql')->getDriverName() !== 'mysql' || $database !== 'lubristore_pos_cash_sales_20261128_test') {
+    if (DB::connection('mysql')->getDriverName() !== 'mysql'
+        || $database !== 'lubristore_pos_services_20261202_test'
+        || getenv('LARAVEL13_POS_CASH_SALES_TEST_DATABASE') !== $database) {
         throw new RuntimeException('POS sale worker database safety guard failed.');
     }
 

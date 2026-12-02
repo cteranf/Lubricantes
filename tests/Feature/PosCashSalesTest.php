@@ -3,10 +3,12 @@
 namespace Tests\Feature;
 
 use App\Models\Branch;
+use App\Models\CatalogService;
 use App\Models\InventoryMovement;
 use App\Models\InventoryReservation;
 use App\Models\Order;
 use App\Models\OrderItem;
+use App\Models\OrderServiceExecutionEvent;
 use App\Models\PaymentTransaction;
 use App\Models\PosCashMovement;
 use App\Models\PosCashSession;
@@ -26,6 +28,122 @@ use Tests\TestCase;
 class PosCashSalesTest extends TestCase
 {
     use RefreshDatabase;
+
+    public function test_service_only_pos_sale_records_pending_execution_without_inventory_effects(): void
+    {
+        [$cashier, , $session, $warehouse, $product] = $this->cashierSessionWithProduct(4);
+        $service = CatalogService::query()->create(['code' => 'POS-SERVICE-QA', 'normalized_code' => 'POS-SERVICE-QA', 'name' => 'Alineamiento POS QA', 'price' => '35.00', 'currency' => 'PEN', 'tax_affectation' => '20', 'is_active' => true]);
+        $balance = WarehouseInventory::query()->where('warehouse_id', $warehouse->id)->where('product_id', $product->id)->firstOrFail();
+        $stockBefore = (int) $product->fresh()->stock;
+        $physicalBefore = (int) $balance->quantity;
+        $reservedBefore = (int) $balance->reserved_quantity;
+        Sanctum::actingAs($cashier);
+
+        $this->getJson("/api/v1/pos/sessions/{$session->id}/products?search=POS-SERVICE-QA")
+            ->assertOk()->assertJsonPath('data.0.line_type', 'service')->assertJsonPath('data.0.code', 'POS-SERVICE-QA')
+            ->assertJsonPath('data.0.available_quantity', null);
+        $created = $this->postJson("/api/v1/pos/sessions/{$session->id}/sales", [
+            'idempotency_key' => (string) Str::uuid(),
+            'items' => [['line_type' => 'service', 'service_id' => $service->id, 'quantity' => 1]],
+            'buyer' => ['type' => 'occasional'],
+        ])->assertCreated()->assertJsonPath('data.quote.total', '35.00')->assertJsonPath('data.quote.lines.0.line_type', 'service');
+        $draft = PosSaleDraft::findOrFail($created->json('data.id'));
+        $orderId = $this->postJson("/api/v1/pos/sales/{$draft->id}/confirm", [
+            'version' => $draft->version, 'accepted_quote_hash' => $created->json('data.quote_hash'),
+            'cash_received' => '40.00', 'idempotency_key' => (string) Str::uuid(),
+        ])->assertOk()->assertJsonPath('data.cash.change_given', '5.00')
+            ->assertJsonPath('data.order.items.0.line_type', 'service')
+            ->assertJsonPath('data.order.items.0.execution_status', OrderServiceExecutionEvent::NOT_STARTED)
+            ->json('data.order.id');
+
+        $item = OrderItem::query()->where('order_id', $orderId)->sole();
+        $this->assertDatabaseHas('order_items', ['id' => $item->id, 'line_type' => 'service', 'service_id' => $service->id, 'product_id' => null, 'warehouse_id' => null, 'line_name_snapshot' => $service->name, 'line_code_snapshot' => $service->code]);
+        $this->assertDatabaseHas('order_service_execution_events', ['order_item_id' => $item->id, 'to_status' => OrderServiceExecutionEvent::NOT_STARTED, 'event_type' => 'registered_at_checkout']);
+        $this->assertSame(0, InventoryMovement::query()->where('reference_type', 'pos_sale')->count());
+        $this->assertSame(1, PaymentTransaction::query()->where('order_id', $orderId)->where('status', PaymentTransaction::APPROVED)->count());
+        $this->assertSame($stockBefore, (int) $product->fresh()->stock);
+        $this->assertSame($physicalBefore, (int) $balance->fresh()->quantity);
+        $this->assertSame($reservedBefore, (int) $balance->fresh()->reserved_quantity);
+        $this->getJson("/api/v1/pos/orders/{$orderId}/commercial-documents/summary")->assertOk()->assertHeader('content-type', 'application/pdf');
+        $this->getJson("/api/v1/pos/orders/{$orderId}/commercial-documents/payment-constancy")->assertOk()->assertHeader('content-type', 'application/pdf');
+
+        // POS cashiers do not receive execution permission through the sale; the existing
+        // administrator-only operational endpoint remains the authorized execution path.
+        $cashier->forceFill(['role' => 'customer'])->save();
+        $this->postJson("/api/v1/admin/orders/{$orderId}/service-lines/{$item->id}/start", [])->assertForbidden();
+        $admin = User::factory()->create(['role' => 'admin', 'is_active' => true]);
+        Sanctum::actingAs($admin);
+        $this->getJson("/api/v1/admin/orders/{$orderId}/fulfillment")->assertOk()
+            ->assertJsonPath('order.items.0.execution_status', OrderServiceExecutionEvent::NOT_STARTED)
+            ->assertJsonPath('order.items.0.execution_actions.start', true)
+            ->assertJsonPath('order.items.0.execution_actions.complete', false);
+        $this->postJson("/api/v1/admin/orders/{$orderId}/service-lines/{$item->id}/start", [])->assertOk()
+            ->assertJsonPath('execution_status', OrderServiceExecutionEvent::IN_PROGRESS);
+        $this->postJson("/api/v1/admin/orders/{$orderId}/service-lines/{$item->id}/complete", [])->assertOk()
+            ->assertJsonPath('execution_status', OrderServiceExecutionEvent::COMPLETED);
+        $this->postJson("/api/v1/admin/orders/{$orderId}/fulfillment/cancel", ['reason' => 'No cancelar venta POS'])
+            ->assertStatus(409);
+        $this->postJson("/api/v1/admin/orders/{$orderId}/delivery/initialize", [])->assertStatus(409);
+
+        Sanctum::actingAs(User::factory()->create(['role' => 'treasury', 'is_active' => true]));
+        $this->postJson("/api/v1/treasury/orders/{$orderId}/refunds", ['reason' => 'Refund POS no habilitado'])
+            ->assertStatus(409)
+            ->assertJsonPath('code', 'payment_refund_conflict');
+        $this->assertDatabaseMissing('payment_refunds', ['idempotency_key' => 'refund-payment-'.$orderId]);
+    }
+
+    public function test_mixed_pos_sale_applies_product_promotion_and_consumes_only_product_inventory(): void
+    {
+        [$cashier, , $session, $warehouse, $product] = $this->cashierSessionWithProduct(5);
+        $service = CatalogService::query()->create(['code' => 'POS-MIXED-QA', 'normalized_code' => 'POS-MIXED-QA', 'name' => 'Instalación POS', 'price' => '20.00', 'currency' => 'PEN', 'is_active' => true]);
+        $promotion = ProductPromotion::query()->create(['product_id' => $product->id, 'promotion_price' => '8.00', 'starts_at' => now()->subMinute(), 'ends_at' => now()->addHour(), 'is_active' => true]);
+        $balance = WarehouseInventory::query()->where('warehouse_id', $warehouse->id)->where('product_id', $product->id)->firstOrFail();
+        Sanctum::actingAs($cashier);
+        $draftResponse = $this->postJson("/api/v1/pos/sessions/{$session->id}/sales", [
+            'idempotency_key' => (string) Str::uuid(),
+            'items' => [
+                ['line_type' => 'product', 'product_id' => $product->id, 'quantity' => 2],
+                ['line_type' => 'service', 'service_id' => $service->id, 'quantity' => 1],
+            ],
+            'buyer' => ['type' => 'occasional'],
+        ])->assertCreated()->assertJsonPath('data.quote.total', '36.00');
+        $draft = PosSaleDraft::findOrFail($draftResponse->json('data.id'));
+        $orderId = $this->postJson("/api/v1/pos/sales/{$draft->id}/confirm", [
+            'version' => $draft->version, 'accepted_quote_hash' => $draftResponse->json('data.quote_hash'),
+            'cash_received' => '40.00', 'idempotency_key' => (string) Str::uuid(),
+        ])->assertOk()->assertJsonPath('data.order.total', '36.00')->json('data.order.id');
+
+        $this->assertDatabaseHas('order_items', ['order_id' => $orderId, 'line_type' => 'product', 'product_id' => $product->id, 'quantity' => 2, 'regular_price' => '10.00', 'price' => '8.00', 'promotion_id' => $promotion->id]);
+        $serviceLine = OrderItem::query()->where('order_id', $orderId)->where('line_type', 'service')->sole();
+        $this->assertDatabaseHas('order_service_execution_events', ['order_item_id' => $serviceLine->id, 'to_status' => OrderServiceExecutionEvent::NOT_STARTED]);
+        $this->assertSame(3, (int) $balance->fresh()->quantity);
+        $this->assertSame(0, (int) $balance->fresh()->reserved_quantity);
+        $this->assertSame(3, (int) $product->fresh()->stock);
+        $this->assertSame(1, InventoryMovement::query()->where('reference_type', 'pos_sale')->where('reference_id', (string) $orderId)->count());
+        $this->assertSame(1, PaymentTransaction::query()->where('order_id', $orderId)->where('transaction_type', PaymentTransaction::PAYMENT)->count());
+    }
+
+    public function test_service_price_and_active_state_are_revalidated_before_pos_confirmation(): void
+    {
+        [$cashier, , $session] = $this->cashierSessionWithProduct(2);
+        $service = CatalogService::query()->create(['code' => 'POS-REVALIDATE-QA', 'normalized_code' => 'POS-REVALIDATE-QA', 'name' => 'Balanceo POS', 'price' => '30.00', 'currency' => 'PEN', 'is_active' => true]);
+        Sanctum::actingAs($cashier);
+        $created = $this->postJson("/api/v1/pos/sessions/{$session->id}/sales", [
+            'idempotency_key' => (string) Str::uuid(), 'items' => [['line_type' => 'service', 'service_id' => $service->id, 'quantity' => 1]], 'buyer' => ['type' => 'occasional'],
+        ])->assertCreated();
+        $draft = PosSaleDraft::findOrFail($created->json('data.id'));
+        $service->update(['price' => '35.00']);
+        $freshQuote = $this->getJson("/api/v1/pos/sales/{$draft->id}")->assertOk()
+            ->assertJsonPath('data.quote_changed', true)->assertJsonPath('data.quote.total', '35.00');
+        $this->postJson("/api/v1/pos/sales/{$draft->id}/confirm", [
+            'version' => $draft->version, 'accepted_quote_hash' => $created->json('data.quote_hash'), 'cash_received' => '35.00', 'idempotency_key' => (string) Str::uuid(),
+        ])->assertConflict();
+        $service->update(['is_active' => false]);
+        $this->getJson("/api/v1/pos/sales/{$draft->id}")->assertUnprocessable()->assertJsonValidationErrors('items');
+        $this->assertSame(0, Order::query()->count());
+        $this->assertSame(0, PaymentTransaction::query()->count());
+        $this->assertSame(0, InventoryMovement::query()->count());
+    }
 
     public function test_pos_sale_quotes_saves_draft_then_confirms_cash_and_recovers_after_close_without_duplicate_effects(): void
     {

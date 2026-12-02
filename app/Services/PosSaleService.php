@@ -3,8 +3,10 @@
 namespace App\Services;
 
 use App\Models\BusinessProfile;
+use App\Models\CatalogService;
 use App\Models\Order;
 use App\Models\OrderItem;
+use App\Models\OrderServiceExecutionEvent;
 use App\Models\PosAuditEvent;
 use App\Models\PosCashMovement;
 use App\Models\PosCashSession;
@@ -61,11 +63,12 @@ final class PosSaleService
         $balances = WarehouseInventory::query()->where('warehouse_id', $warehouseId)
             ->whereIn('product_id', $products->modelKeys())->get(['product_id', 'quantity', 'reserved_quantity'])->keyBy('product_id');
 
-        return $products->map(function (Product $product) use ($balances): array {
+        $productRows = $products->map(function (Product $product) use ($balances): array {
             $quote = $this->pricing->quote($product);
             $balance = $balances->get($product->id);
 
             return [
+                'line_type' => 'product',
                 'id' => (int) $product->id,
                 'name' => $product->name,
                 'sku' => $product->sku,
@@ -78,7 +81,24 @@ final class PosSaleService
                 'reserved_quantity' => (int) ($balance?->reserved_quantity ?? 0),
                 'available_quantity' => $balance ? max(0, (int) $balance->quantity - (int) $balance->reserved_quantity) : 0,
             ];
-        })->all();
+        });
+        $serviceQuery = CatalogService::query()->where('is_active', true);
+        if ($search !== '') {
+            $serviceQuery->where(fn ($builder) => $builder->where('name', 'like', '%'.$search.'%')->orWhere('code', 'like', '%'.$search.'%'));
+        }
+        $serviceRows = $serviceQuery->orderBy('name')->limit(20)->get()
+            ->map(fn (CatalogService $service): array => [
+                'line_type' => 'service',
+                'id' => (int) $service->id,
+                'name' => $service->name,
+                'code' => $service->code,
+                'regular_price' => $this->money->fromMinor($this->money->toMinor((string) $service->price)),
+                'price' => $this->money->fromMinor($this->money->toMinor((string) $service->price)),
+                'tax_affectation' => $service->tax_affectation,
+                'available_quantity' => null,
+            ]);
+
+        return $productRows->concat($serviceRows)->values()->all();
     }
 
     public function create(PosCashSession $candidate, User $cashier, array $input): PosSaleDraft
@@ -316,11 +336,18 @@ final class PosSaleService
                 abort_unless($register->is_active, 409, 'La caja está inactiva.');
 
                 $warehouseId = (int) $register->warehouse_id;
-                $context = $this->inventory->lockPosSaleInventoryContext($warehouseId, array_column($draft->items_snapshot, 'product_id'));
+                $productIds = collect($draft->items_snapshot)->filter(fn (array $line): bool => ($line['line_type'] ?? 'product') === 'product')
+                    ->pluck('product_id')->map(fn ($id) => (int) $id)->sort()->values();
+                $context = $this->inventory->lockPosSaleInventoryContext($warehouseId, $productIds);
                 if ((int) $context['warehouse']->id !== $warehouseId) {
                     throw new ConflictHttpException('El almacén de la caja cambió. Revisa la venta.');
                 }
-                $quote = $this->quote($draft->items_snapshot, $warehouseId, $context);
+                $services = CatalogService::query()->where('is_active', true)
+                    ->whereIn('id', collect($draft->items_snapshot)->filter(fn (array $line): bool => ($line['line_type'] ?? 'product') === 'service')->pluck('service_id'))
+                    ->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+                $quoteContext = $context;
+                $quoteContext['services'] = $services;
+                $quote = $this->quote($draft->items_snapshot, $warehouseId, $quoteContext);
                 if (! hash_equals($quote['hash'], (string) $input['accepted_quote_hash'])) {
                     throw new ConflictHttpException('El precio, impuesto o disponibilidad cambió. Revisa la cotización vigente y confirma nuevamente.');
                 }
@@ -343,7 +370,7 @@ final class PosSaleService
                     );
                 }
 
-                $branch = $context['warehouse']->branch;
+                $branch = $context['warehouse']->branch ?? $register->warehouse->branch;
                 $now = now();
                 $order = Order::query()->create([
                     'user_id' => null,
@@ -376,21 +403,44 @@ final class PosSaleService
                     'delivered_by' => $cashier->id,
                 ] + $receiptSnapshot);
 
-                $orderItems = collect($quote['lines'])->map(fn (array $line) => OrderItem::query()->create([
-                    'order_id' => $order->id,
-                    'product_id' => $line['product_id'],
-                    'product_name' => $line['name'],
-                    'product_sku_snapshot' => $line['sku'],
-                    'warehouse_id' => $warehouseId,
-                    'quantity' => $line['quantity'],
-                    'price' => $line['price'],
-                    'regular_price' => $line['regular_price'],
-                    'promotion_id' => $line['promotion_id'],
-                    'subtotal' => $line['subtotal'],
-                    'tax_snapshot' => $line['tax_snapshot'],
-                ]));
+                $orderItems = collect($quote['lines'])->map(function (array $line) use ($order, $warehouseId, $cashier): OrderItem {
+                    $serviceLine = $line['line_type'] === 'service';
+                    $item = OrderItem::query()->create([
+                        'order_id' => $order->id,
+                        'line_type' => $line['line_type'],
+                        'product_id' => $serviceLine ? null : $line['product_id'],
+                        'service_id' => $serviceLine ? $line['service_id'] : null,
+                        'product_name' => $line['name'],
+                        'line_name_snapshot' => $line['name'],
+                        'line_code_snapshot' => $line['code'],
+                        'product_sku_snapshot' => $serviceLine ? null : $line['sku'],
+                        'warehouse_id' => $serviceLine ? null : $warehouseId,
+                        'quantity' => $line['quantity'],
+                        'price' => $line['price'],
+                        'regular_price' => $line['regular_price'],
+                        'promotion_id' => $line['promotion_id'],
+                        'subtotal' => $line['subtotal'],
+                        'tax_snapshot' => $line['tax_snapshot'],
+                    ]);
+                    if ($serviceLine) {
+                        OrderServiceExecutionEvent::query()->create([
+                            'order_item_id' => $item->id,
+                            'from_status' => null,
+                            'to_status' => OrderServiceExecutionEvent::NOT_STARTED,
+                            'event_type' => 'registered_at_checkout',
+                            'actor_id' => $cashier->id,
+                            'idempotency_key' => 'service-execution-line-'.$item->id.'-'.OrderServiceExecutionEvent::NOT_STARTED,
+                            'created_at' => now(),
+                        ]);
+                    }
 
-                $this->inventory->sellPosItemsWithLockedContext($orderItems, $cashier, $context);
+                    return $item;
+                });
+
+                $productOrderItems = $orderItems->filter(fn (OrderItem $item): bool => $item->isProductLine())->values();
+                if ($productOrderItems->isNotEmpty()) {
+                    $this->inventory->sellPosItemsWithLockedContext($productOrderItems, $cashier, $context);
+                }
                 $payment = $this->payments->recordPosCashSale(
                     $order,
                     $cashier,
@@ -449,17 +499,45 @@ final class PosSaleService
 
     private function quote(array $items, int $warehouseId, ?array $context = null): array
     {
-        $ids = collect($items)->pluck('product_id')->map(fn ($id) => (int) $id)->unique()->sort()->values();
+        $productItems = collect($items)->filter(fn (array $line): bool => ($line['line_type'] ?? 'product') === 'product')->values();
+        $serviceItems = collect($items)->filter(fn (array $line): bool => ($line['line_type'] ?? 'product') === 'service')->values();
+        $ids = $productItems->pluck('product_id')->map(fn ($id) => (int) $id)->unique()->sort()->values();
         $products = $context['products'] ?? Product::query()->whereIn('id', $ids)->where('is_active', true)->with(['activePromotion', 'productModel:id,name'])->get()->keyBy('id');
         if ($products->count() !== $ids->count()) {
             throw ValidationException::withMessages(['items' => ['Uno de los productos ya no está activo o disponible.']]);
         }
         $balances = $context['inventories'] ?? WarehouseInventory::query()->where('warehouse_id', $warehouseId)->whereIn('product_id', $ids)->get()->keyBy(fn (WarehouseInventory $balance) => $balance->warehouse_id.':'.$balance->product_id);
+        $serviceIds = $serviceItems->pluck('service_id')->map(fn ($id) => (int) $id)->unique()->sort()->values();
+        $services = $context['services'] ?? CatalogService::query()->whereIn('id', $serviceIds)->where('is_active', true)->get()->keyBy('id');
+        if ($services->count() !== $serviceIds->count()) {
+            throw ValidationException::withMessages(['items' => ['Uno de los servicios ya no está activo o disponible.']]);
+        }
         $lines = [];
         $taxItems = [];
         $subtotalMinor = 0;
 
         foreach ($items as $input) {
+            if (($input['line_type'] ?? 'product') === 'service') {
+                $serviceId = (int) $input['service_id'];
+                $quantity = (int) $input['quantity'];
+                $service = $services->get($serviceId);
+                $priceMinor = $service ? $this->money->toMinor((string) $service->price) : 0;
+                if (! $service || $quantity < 1 || $priceMinor < 1) {
+                    throw ValidationException::withMessages(['items' => ['El servicio no está disponible o su precio no es válido.']]);
+                }
+                $price = $this->money->fromMinor($priceMinor);
+                $lineSubtotalMinor = $priceMinor * $quantity;
+                $subtotalMinor += $lineSubtotalMinor;
+                $line = ['line_type' => 'service', 'service_id' => $serviceId, 'name' => (string) $service->name,
+                    'code' => (string) $service->code, 'sku' => null, 'quantity' => $quantity,
+                    'regular_price' => $price, 'price' => $price, 'promotion_id' => null,
+                    'subtotal' => $this->money->fromMinor($lineSubtotalMinor), 'available_quantity' => null];
+                $taxItems[] = ['line_type' => 'service', 'service' => $service, 'product' => null,
+                    'quantity' => $quantity, 'regular_price' => $price, 'price' => $price, 'subtotal' => $line['subtotal']];
+                $lines[] = $line;
+
+                continue;
+            }
             $productId = (int) $input['product_id'];
             $quantity = (int) $input['quantity'];
             $product = $products->get($productId);
@@ -477,8 +555,10 @@ final class PosSaleService
             $lineSubtotalMinor = $this->money->toMinor($appliedPrice) * $quantity;
             $subtotalMinor += $lineSubtotalMinor;
             $line = [
+                'line_type' => 'product',
                 'product_id' => $productId,
                 'name' => (string) $product->name,
+                'code' => (string) $product->sku,
                 'sku' => (string) $product->sku,
                 'quantity' => $quantity,
                 'regular_price' => $regularPrice,
@@ -487,7 +567,7 @@ final class PosSaleService
                 'subtotal' => $this->money->fromMinor($lineSubtotalMinor),
                 'available_quantity' => $available,
             ];
-            $taxItems[] = ['product' => $product, 'quantity' => $quantity, 'regular_price' => $line['regular_price'], 'price' => $line['price'], 'subtotal' => $line['subtotal']];
+            $taxItems[] = ['line_type' => 'product', 'product' => $product, 'service' => null, 'quantity' => $quantity, 'regular_price' => $line['regular_price'], 'price' => $line['price'], 'subtotal' => $line['subtotal']];
             $lines[] = $line;
         }
 
@@ -517,13 +597,21 @@ final class PosSaleService
 
     private function normalizeItems(array $items): array
     {
-        if (collect($items)->contains(fn (array $item): bool => isset($item['service_id']) || ($item['line_type'] ?? null) === 'service')) {
-            throw ValidationException::withMessages(['items' => ['El POS todavía no admite la venta de servicios.']]);
-        }
-        $normalized = collect($items)->map(fn (array $item) => ['product_id' => (int) $item['product_id'], 'quantity' => (int) $item['quantity']])
-            ->sortBy('product_id')->values()->all();
-        if ($normalized === [] || count($normalized) > 100 || count(array_unique(array_column($normalized, 'product_id'))) !== count($normalized)) {
-            throw ValidationException::withMessages(['items' => ['La venta requiere entre 1 y 100 productos únicos.']]);
+        $normalized = collect($items)->map(function (array $item): array {
+            $type = $item['line_type'] ?? 'product';
+            if (! in_array($type, ['product', 'service'], true) || (int) ($item['quantity'] ?? 0) < 1
+                || ($type === 'product' && (! isset($item['product_id']) || isset($item['service_id'])))
+                || ($type === 'service' && (! isset($item['service_id']) || isset($item['product_id'])))) {
+                throw ValidationException::withMessages(['items' => ['Cada línea debe identificar un producto o servicio válido y una cantidad positiva.']]);
+            }
+
+            return $type === 'service'
+                ? ['line_type' => 'service', 'service_id' => (int) $item['service_id'], 'quantity' => (int) $item['quantity']]
+                : ['product_id' => (int) $item['product_id'], 'quantity' => (int) $item['quantity']];
+        })->sortBy(fn (array $item): string => ($item['line_type'] ?? 'product').':'.str_pad((string) ($item['product_id'] ?? $item['service_id']), 12, '0', STR_PAD_LEFT))->values()->all();
+        $keys = array_map(fn (array $item): string => ($item['line_type'] ?? 'product').':'.($item['product_id'] ?? $item['service_id']), $normalized);
+        if ($normalized === [] || count($normalized) > 100 || count(array_unique($keys)) !== count($keys)) {
+            throw ValidationException::withMessages(['items' => ['La venta requiere entre 1 y 100 líneas únicas.']]);
         }
 
         return $normalized;
@@ -598,7 +686,7 @@ final class PosSaleService
 
     private function orderData(Order $order): array
     {
-        $order->loadMissing(['posSeller:id,name', 'posRegister.warehouse.branch', 'posCashSession:id,register_id,cashier_user_id,opened_at,status']);
+        $order->loadMissing(['posSeller:id,name', 'posRegister.warehouse.branch', 'posCashSession:id,register_id,cashier_user_id,opened_at,status', 'items.serviceExecutionEvents']);
         $cash = PosCashMovement::query()->where('order_id', $order->id)->first(['cash_received', 'change_given', 'net_amount']);
 
         return [
@@ -614,9 +702,10 @@ final class PosSaleService
             ],
             'cash' => $cash ? ['cash_received' => (string) $cash->cash_received, 'change_given' => (string) $cash->change_given, 'net_amount' => (string) $cash->net_amount] : null,
             'items' => $order->items->map(fn (OrderItem $item) => [
-                'id' => (int) $item->id, 'product_name' => $item->product_name, 'sku' => $item->product_sku_snapshot,
+                'id' => (int) $item->id, 'line_type' => $item->line_type ?: 'product', 'product_name' => $item->line_name, 'sku' => $item->line_code,
                 'quantity' => (int) $item->quantity, 'price' => (string) $item->price,
                 'regular_price' => (string) $item->regular_price, 'subtotal' => (string) $item->subtotal,
+                'execution_status' => $item->isServiceLine() ? $item->serviceExecutionStatus() : null,
             ])->values(),
         ];
     }

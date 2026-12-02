@@ -20,7 +20,8 @@ DB::purge('mysql');
 
 try {
     if (DB::connection('mysql')->getDriverName() !== 'mysql'
-        || DB::connection('mysql')->selectOne('SELECT DATABASE() AS name')->name !== 'lubristore_pos_cash_sales_20261128_test') {
+        || DB::connection('mysql')->selectOne('SELECT DATABASE() AS name')->name !== 'lubristore_pos_services_20261202_test'
+        || getenv('LARAVEL13_POS_CASH_SALES_TEST_DATABASE') !== 'lubristore_pos_services_20261202_test') {
         throw new RuntimeException('POS web checkout worker database safety guard failed.');
     }
     file_put_contents($readyPath, (string) DB::connection('mysql')->selectOne('SELECT CONNECTION_ID() AS id')->id, LOCK_EX);
