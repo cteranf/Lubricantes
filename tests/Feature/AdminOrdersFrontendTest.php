@@ -716,7 +716,16 @@ class AdminOrdersFrontendTest extends TestCase
 EXPECTED,
             file_get_contents(app_path('Http/Resources/AdminOrderFulfillmentResource.php'))
         );
-        $this->assertStringContainsString('El pago no registra la ejecución. La coordinación del servicio permanece fuera del flujo operativo disponible.', $view);
+        $this->assertStringContainsString('Ejecución de servicios', $view);
+        $this->assertStringContainsString('El pago y el recojo comercial no indican que el trabajo se haya ejecutado. Registra el inicio antes del trabajo físico.', $view);
+        $this->assertStringContainsString('item.execution_status', $view);
+        $this->assertStringContainsString('item.execution_actions?.start', $view);
+        $this->assertStringContainsString('item.execution_actions?.complete', $view);
+        $this->assertStringContainsString('function runServiceAction(item, action)', $view);
+        $this->assertStringContainsString('service-lines/${item.id}/${action}', $view);
+        $this->assertStringContainsString('¿Cancelar operativamente el pedido? Esto no cambia el pago ni inicia una devolución.', $view);
+        $this->assertStringContainsString('Inicio registrado', $view);
+        $this->assertStringContainsString('Finalización registrada', $view);
         $this->assertStringContainsString("selectedOrder.value?.items?.some(item => item.line_type === 'service')", $view);
         $this->assertSame(['reservation', 'preparation', 'picking', 'packing', 'ready', 'completion'], $this->operationalStageKeys($view));
         $this->assertMatchesRegularExpression('/const modalSections = computed\(\(\) => \{.*?status === \'reserved\'.*?\[\'actions\', \'progress\', \'products\', \'logistics\', \'history\'\].*?status === \'preparing\'.*?\[\'handling\', \'actions\', \'progress\', \'logistics\', \'delivery\', \'history\'\].*?status === \'ready\'.*?\[\'actions\', \'handling\', \'progress\', \'logistics\', \'delivery\', \'history\'\].*?status === \'delivered\'.*?\[\'final\', \'progress\', \'logistics\', \'delivery\', \'handling\', \'history\'\].*?status === \'canceled\'.*?\[\'products\', \'logistics\', \'handling\', \'history\'\]/s', $normalizedView);

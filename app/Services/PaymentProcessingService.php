@@ -68,8 +68,10 @@ class PaymentProcessingService
                 }
                 throw new PaymentFinancialReviewException(PaymentFinancialReviewException::UNSUPPORTED_REMOTE_STATUS);
             }
-            if ($status === 'approved' && (in_array($order->status, ['canceled', 'rejected'], true)
-                || (! $order->isServiceOnly() && $order->reserved_until && $order->reserved_until->isPast()))) {
+            if ($status === 'approved' && in_array($order->status, ['canceled', 'rejected'], true)) {
+                throw new PaymentFinancialReviewException(PaymentFinancialReviewException::MANUAL_RECONCILIATION_REQUIRED);
+            }
+            if ($status === 'approved' && ! $order->isServiceOnly() && $order->reserved_until && $order->reserved_until->isPast()) {
                 throw ValidationException::withMessages(['payment' => ['late_payment_requires_review']]);
             }
 

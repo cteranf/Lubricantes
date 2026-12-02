@@ -8,6 +8,7 @@ use App\Models\Order;
 use App\Models\OrderDelivery;
 use App\Models\OrderDeliveryHistory;
 use App\Models\OrderFulfillmentHistory;
+use App\Models\OrderItem;
 use App\Models\PaymentSubmission;
 use App\Models\PaymentTransaction;
 use App\Models\User;
@@ -23,6 +24,7 @@ class OrderFulfillmentService
         private OrderPickingPackingService $handling,
         private PickupDeadlineService $pickupDeadline,
         private OrderPaymentService $payments,
+        private OrderServiceExecutionService $serviceExecution,
     ) {}
 
     public function startPreparation(Order $order, User $user, ?string $observation = null): array
@@ -249,13 +251,16 @@ class OrderFulfillmentService
     {
         return DB::transaction(function () use ($order, $user, $reason) {
             $order = $this->lock($order);
-            $this->assertProductFulfillment($order);
             $from = $order->effectiveFulfillmentStatus();
             if ($from === Order::FULFILLMENT_CANCELED) {
                 return $this->present($order);
             }
             if ($from === Order::FULFILLMENT_DELIVERED) {
                 $this->invalid('Un pedido entregado no puede cancelarse desde este flujo.');
+            }
+            $serviceLines = OrderItem::query()->where('order_id', $order->id)->where('line_type', 'service')->exists();
+            if ($serviceLines) {
+                $this->serviceExecution->cancelUnstartedLinesWithinOrderLock($order, $user, $reason);
             }
             $delivery = OrderDelivery::where('order_id', $order->id)->lockForUpdate()->first();
             if ($delivery && in_array($delivery->status, [OrderDelivery::DISPATCHED, OrderDelivery::OUT_FOR_DELIVERY, OrderDelivery::FAILED_ATTEMPT, OrderDelivery::RESCHEDULED, OrderDelivery::DELIVERED], true)) {
@@ -267,20 +272,19 @@ class OrderFulfillmentService
                 OrderDeliveryHistory::firstOrCreate(['idempotency_key' => 'delivery-order-'.$order->id.'-canceled'], ['order_id' => $order->id, 'order_delivery_id' => $delivery->id, 'event_type' => 'delivery_canceled', 'from_status' => $deliveryFrom, 'to_status' => OrderDelivery::CANCELED, 'user_id' => $user->id, 'observation' => $reason, 'created_at' => now()]);
             }
 
-            if ($this->inventory->orderUsesReservationFlow($order)) {
-                if ($order->reservations()->where('status', InventoryReservation::ACTIVE)->exists()) {
-                    $this->inventory->releaseOrderReservation($order);
-                }
-                $this->inventory->returnOrderCancellation($order, $user);
-            } else {
-                $this->inventory->returnOrderCancellation($order, $user);
-            }
-
             if (! $order->isServiceOnly()) {
+                if ($this->inventory->orderUsesReservationFlow($order)) {
+                    if ($order->reservations()->where('status', InventoryReservation::ACTIVE)->exists()) {
+                        $this->inventory->releaseOrderReservation($order);
+                    }
+                    $this->inventory->returnOrderCancellation($order, $user);
+                } else {
+                    $this->inventory->returnOrderCancellation($order, $user);
+                }
                 $this->handling->cancelForOrder($order, $user, $reason);
             }
             $order->update(['fulfillment_status' => Order::FULFILLMENT_CANCELED, 'status' => 'canceled', 'tracking_status' => 'canceled']);
-            $this->record($order, $from, Order::FULFILLMENT_CANCELED, $user, $reason, ['inventory_was_consumed' => $this->inventory->orderHasConsumedReservation($order)]);
+            $this->record($order, $from, Order::FULFILLMENT_CANCELED, $user, $reason, ['inventory_was_consumed' => $order->isServiceOnly() ? false : $this->inventory->orderHasConsumedReservation($order)]);
 
             return $this->present($order->refresh());
         });
@@ -293,7 +297,7 @@ class OrderFulfillmentService
 
     public function present(Order $order): array
     {
-        $order->load(['user', 'items.product.images', 'items.service:id,code,name', 'items.warehouse', 'items.reservation', 'paymentSubmission:payment_submissions.id,payment_submissions.order_id,payment_submissions.status', 'paymentSubmissions:id,order_id,status', 'preparedBy:id,name', 'readyBy:id,name', 'deliveredBy:id,name', 'fulfillmentHistory.user:id,name', 'delivery:id,order_id,status']);
+        $order->load(['user', 'items.product.images', 'items.service:id,code,name', 'items.warehouse', 'items.reservation', 'items.serviceExecutionEvents.actor:id,name', 'paymentSubmission:payment_submissions.id,payment_submissions.order_id,payment_submissions.status', 'paymentSubmissions:id,order_id,status', 'preparedBy:id,name', 'readyBy:id,name', 'deliveredBy:id,name', 'fulfillmentHistory.user:id,name', 'delivery:id,order_id,status']);
         $serviceOnly = $order->isServiceOnly();
         $state = $order->effectiveFulfillmentStatus();
         $legacy = ! $this->inventory->orderUsesReservationFlow($order);
@@ -318,7 +322,9 @@ class OrderFulfillmentService
             ->unique()
             ->values();
         $hasExpiredReservation = $reservationStatuses->contains(InventoryReservation::EXPIRED);
-        $actions = ['approve_payment' => $state === Order::FULFILLMENT_RESERVED && $order->payment_method === 'transferencia' && $order->payment_status !== 'approved' && ! $hasPaymentSubmission && ! $hasExpiredReservation, 'start_preparation' => ! $serviceOnly && $canStart, 'mark_ready' => ! $serviceOnly && $canMarkReady, 'mark_ready_for_pickup' => ! $serviceOnly && $canMarkReady && $order->isPickup(), 'mark_picked_up' => ! $serviceOnly && $state === Order::FULFILLMENT_READY && $order->isPickup(), 'mark_delivered' => ! $serviceOnly && $state === Order::FULFILLMENT_READY && ! $order->isPickup() && ! $order->delivery_flow_version, 'manage_delivery' => ! $serviceOnly && $state === Order::FULFILLMENT_READY && ! $order->isPickup() && (bool) $order->delivery_flow_version, 'cancel' => ! $serviceOnly && in_array($state, [Order::FULFILLMENT_RESERVED, Order::FULFILLMENT_PREPARING, Order::FULFILLMENT_READY], true) && ! $hasDelivery];
+        $serviceLines = $order->items->where('line_type', 'service');
+        $servicesUnstarted = $serviceLines->isEmpty() || $serviceLines->every(fn ($item) => $item->serviceExecutionStatus() === 'not_started');
+        $actions = ['approve_payment' => $state === Order::FULFILLMENT_RESERVED && $order->payment_method === 'transferencia' && $order->payment_status !== 'approved' && ! $hasPaymentSubmission && ! $hasExpiredReservation, 'start_preparation' => ! $serviceOnly && $canStart, 'mark_ready' => ! $serviceOnly && $canMarkReady, 'mark_ready_for_pickup' => ! $serviceOnly && $canMarkReady && $order->isPickup(), 'mark_picked_up' => ! $serviceOnly && $state === Order::FULFILLMENT_READY && $order->isPickup(), 'mark_delivered' => ! $serviceOnly && $state === Order::FULFILLMENT_READY && ! $order->isPickup() && ! $order->delivery_flow_version, 'manage_delivery' => ! $serviceOnly && $state === Order::FULFILLMENT_READY && ! $order->isPickup() && (bool) $order->delivery_flow_version, 'cancel' => in_array($state, [Order::FULFILLMENT_RESERVED, Order::FULFILLMENT_PREPARING, Order::FULFILLMENT_READY], true) && ! $hasDelivery && $servicesUnstarted];
 
         return ['order' => $order, 'fulfillment' => [
             'status' => $state, 'label' => $serviceOnly ? 'Servicio pendiente de coordinación' : $this->label($state), 'service_execution_status' => $serviceOnly ? 'pending_outside_delivery_flow' : null, 'actions' => $actions,

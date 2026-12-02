@@ -160,6 +160,8 @@
                                 <div class="min-w-0 flex-1">
                                     <p class="font-semibold text-slate-950">{{ item.name }}</p>
                                     <p v-if="item.line_type === 'service'" class="mt-1 text-xs font-semibold text-blue-800">Servicio · {{ item.code || 'sin código' }}</p>
+                                    <p v-if="item.line_type === 'service'" class="mt-1 text-sm font-semibold text-slate-800">Ejecución: {{ serviceExecutionLabel(item.execution_status) }}</p>
+                                    <p v-if="item.line_type === 'service' && ['not_started', 'unknown'].includes(item.execution_status)" class="mt-1 text-xs text-slate-600">El pago o recojo comercial no significa que el trabajo haya comenzado o terminado.</p>
                                     <p class="mt-1 flex flex-wrap items-baseline gap-x-2 text-sm text-slate-600">
                                         <span v-if="itemPriceBreakdown(item).hasDiscount" class="text-xs text-slate-500 line-through">{{ formatMoney(itemPriceBreakdown(item).regularPrice) }}</span>
                                         <span>{{ item.quantity }} × {{ formatMoney(itemPriceBreakdown(item).appliedPrice) }}</span>
@@ -300,6 +302,7 @@ const openProductReviews = item => {
 };
 
 const formatMoney = value => `S/ ${Number(value || 0).toFixed(2)}`;
+const serviceExecutionLabel = status => ({ not_started: 'Sin iniciar', in_progress: 'En curso', completed: 'Completado', cancelled: 'Cancelado', unknown: 'Sin evidencia histórica' }[status] || 'Estado no disponible');
 const cartQuantity = productId => Number(cartStore.items.find(item => Number(item.product_id) === Number(productId))?.quantity || 0);
 
 async function loadRepurchaseQuote() {

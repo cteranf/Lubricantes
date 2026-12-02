@@ -126,4 +126,29 @@ class OrderItem extends Model
     {
         return $this->hasOne(OrderHandlingItem::class);
     }
+
+    public function serviceExecutionEvents(): HasMany
+    {
+        return $this->hasMany(OrderServiceExecutionEvent::class)->orderBy('id');
+    }
+
+    public function serviceExecutionStatus(): string
+    {
+        if (! $this->isServiceLine()) {
+            return OrderServiceExecutionEvent::UNKNOWN;
+        }
+
+        if (! $this->relationLoaded('serviceExecutionEvents')) {
+            return OrderServiceExecutionEvent::UNKNOWN;
+        }
+
+        $latest = $this->getRelation('serviceExecutionEvents')->last()?->to_status;
+
+        return in_array($latest, [
+            OrderServiceExecutionEvent::NOT_STARTED,
+            OrderServiceExecutionEvent::IN_PROGRESS,
+            OrderServiceExecutionEvent::COMPLETED,
+            OrderServiceExecutionEvent::CANCELLED,
+        ], true) ? $latest : OrderServiceExecutionEvent::UNKNOWN;
+    }
 }

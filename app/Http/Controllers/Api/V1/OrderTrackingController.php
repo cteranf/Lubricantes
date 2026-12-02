@@ -20,7 +20,7 @@ class OrderTrackingController extends Controller
      */
     public function show(Request $request, $id)
     {
-        $order = Order::with(['items.product.images', 'items.service:id,code,name', 'items.warehouse', 'items.reservation', 'user', 'delivery:id,order_id,status', 'paymentSubmissions:id,order_id,status,amount,expected_amount,channel,submitted_at,reviewed_at,decision_reason', 'paymentSubmissions.resolutionCase:id,payment_submission_id,status'])->findOrFail($id);
+        $order = Order::with(['items.product.images', 'items.service:id,code,name', 'items.warehouse', 'items.reservation', 'items.serviceExecutionEvents.actor:id,name', 'user', 'delivery:id,order_id,status', 'paymentSubmissions:id,order_id,status,amount,expected_amount,channel,submitted_at,reviewed_at,decision_reason', 'paymentSubmissions.resolutionCase:id,payment_submission_id,status'])->findOrFail($id);
 
         $user = $request->user();
 
@@ -119,6 +119,8 @@ class OrderTrackingController extends Controller
                 'items' => $order->items->map(function ($item) use ($reviewAccessByProduct, $order, $paymentSubmissionStatus) {
                     $itemPayload = [
                         'line_type' => $item->line_type ?: 'product',
+                        'execution_status' => $item->isServiceLine() ? $item->serviceExecutionStatus() : null,
+                        'execution_history' => $item->isServiceLine() ? $item->serviceExecutionEvents->map(fn ($event) => ['status' => $event->to_status, 'event' => $event->event_type, 'actor' => $event->actor?->name, 'created_at' => $this->iso($event->created_at), 'observation' => $event->observation])->values() : [],
                         'name' => $item->line_name,
                         'code' => $item->line_code,
                         'quantity' => $item->quantity,
@@ -152,10 +154,15 @@ class OrderTrackingController extends Controller
     private function fulfillmentTimeline(Order $order, ?array $delivery): array
     {
         if ($order->isServiceOnly()) {
-            return [
+            $steps = [
                 ['status' => 'received', 'label' => 'Pedido recibido', 'completed' => true, 'active' => false, 'icon' => 'pi pi-check', 'date' => $this->iso($order->created_at)],
-                ['status' => 'service_pending', 'label' => 'Servicio pendiente de coordinación', 'completed' => false, 'active' => true, 'icon' => 'pi pi-wrench', 'date' => null],
             ];
+            foreach ($order->items->where('line_type', 'service') as $item) {
+                $state = $item->serviceExecutionStatus();
+                $steps[] = ['status' => 'service_'.$state, 'label' => $item->line_name.' · '.$this->serviceExecutionLabel($state), 'completed' => $state === 'completed', 'active' => in_array($state, ['not_started', 'in_progress', 'unknown'], true), 'icon' => $state === 'completed' ? 'pi pi-check-circle' : ($state === 'cancelled' ? 'pi pi-ban' : 'pi pi-wrench'), 'date' => $item->serviceExecutionEvents->last()?->created_at ? $this->iso($item->serviceExecutionEvents->last()->created_at) : null];
+            }
+
+            return $steps;
         }
         $state = $order->effectiveFulfillmentStatus();
         if ($state === Order::FULFILLMENT_CANCELED) {
@@ -227,5 +234,16 @@ class OrderTrackingController extends Controller
     private function iso($date): ?string
     {
         return $date?->copy()->utc()->toIso8601String();
+    }
+
+    private function serviceExecutionLabel(string $status): string
+    {
+        return match ($status) {
+            'not_started' => 'Servicio aún no iniciado',
+            'in_progress' => 'Servicio en curso',
+            'completed' => 'Servicio completado',
+            'cancelled' => 'Servicio cancelado',
+            default => 'Ejecución sin registro histórico',
+        };
     }
 }

@@ -454,7 +454,8 @@ class OrderFulfillmentPhaseThreeBTest extends TestCase
         $this->assertFalse($json['order']['service_only']);
         $this->assertSame(['name'], array_keys($json['order']['user']));
         $this->assertSame([
-            'id', 'line_type', 'name', 'code', 'product', 'service', 'warehouse', 'reservation', 'quantity', 'price',
+            'id', 'line_type', 'name', 'code', 'product', 'service', 'warehouse', 'reservation',
+            'execution_status', 'execution_history', 'execution_actions', 'quantity', 'price',
         ], array_keys($json['order']['items'][0]));
         $this->assertSame('product', $json['order']['items'][0]['line_type']);
         $this->assertSame($product->name, $json['order']['items'][0]['name']);
@@ -463,6 +464,9 @@ class OrderFulfillmentPhaseThreeBTest extends TestCase
         $this->assertSame($product->name, $json['order']['items'][0]['product']['name']);
         $this->assertSame(['name'], array_keys($json['order']['items'][0]['warehouse']));
         $this->assertSame(['status'], array_keys($json['order']['items'][0]['reservation']));
+        $this->assertNull($json['order']['items'][0]['execution_status']);
+        $this->assertSame([], $json['order']['items'][0]['execution_history']);
+        $this->assertSame(['start' => false, 'complete' => false], $json['order']['items'][0]['execution_actions']);
         $this->assertSame('reserved', $json['fulfillment']['status']);
         $this->assertArrayHasKey('start_preparation', $json['fulfillment']['actions']);
         $this->assertTrue($json['fulfillment']['actions']['start_preparation']);

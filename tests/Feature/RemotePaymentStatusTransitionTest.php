@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Exceptions\InventoryException;
+use App\Exceptions\PaymentFinancialReviewException;
 use App\Models\PaymentTransaction;
 use App\Models\Product;
 use App\Models\WarehouseInventory;
@@ -139,12 +140,17 @@ class RemotePaymentStatusTransitionTest extends TestCase
                 }
             });
             $rejected = false;
+            $review = false;
             try {
                 app(PaymentProcessingService::class)->process($preference, $evidence);
+            } catch (PaymentFinancialReviewException $exception) {
+                $review = true;
+                $this->assertSame(PaymentFinancialReviewException::MANUAL_RECONCILIATION_REQUIRED, $exception->category);
             } catch (ValidationException) {
                 $rejected = true;
             }
-            $this->assertTrue($rejected, 'Unavailable or crossed order must be rejected.');
+            $this->assertSame($case === 'canceled', $review, 'A late payment on a canceled order must be retained for manual financial reconciliation.');
+            $this->assertSame($case !== 'canceled', $rejected, 'Expired and crossed orders retain their validation rejection.');
             $this->assertCount(0, $writes);
             $this->assertDatabaseCount('payment_transactions', 0);
         });

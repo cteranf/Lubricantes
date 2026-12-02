@@ -44,6 +44,9 @@ class AdminOrderFulfillmentResource extends JsonResource
                 'service' => $this->service($item),
                 'warehouse' => $this->namedRelation($item, 'warehouse'),
                 'reservation' => $this->reservation($order, $item),
+                'execution_status' => $item->isServiceLine() ? $item->serviceExecutionStatus() : null,
+                'execution_history' => $this->serviceExecutionHistory($item),
+                'execution_actions' => $this->executionActions($item, $order),
                 'quantity' => $item->getAttribute('quantity'),
                 'price' => $item->getAttribute('price'),
             ])->values()->all(),
@@ -289,6 +292,34 @@ class AdminOrderFulfillmentResource extends JsonResource
         return [
             'name' => $service instanceof Model ? $service->getAttribute('name') : $this->itemName($item),
             'code' => $service instanceof Model ? $service->getAttribute('code') : $this->itemCode($item),
+        ];
+    }
+
+    private function serviceExecutionHistory(Model $item): array
+    {
+        $events = $this->loadedRelation($item, 'serviceExecutionEvents');
+        if (! $events instanceof Collection) {
+            return [];
+        }
+
+        return $events->map(fn (Model $event) => [
+            'status' => $event->getAttribute('to_status'),
+            'event' => $event->getAttribute('event_type'),
+            'actor' => $this->person($this->loadedRelation($event, 'actor')),
+            'observation' => $event->getAttribute('observation'),
+            'created_at' => $event->getAttribute('created_at'),
+        ])->values()->all();
+    }
+
+    private function executionActions(Model $item, Model $order): array
+    {
+        $status = $item->serviceExecutionStatus();
+        $activeOrder = ! in_array($order->getAttribute('status'), ['canceled', 'rejected', 'delivered'], true)
+            && ! in_array($order->getAttribute('fulfillment_status'), ['canceled', 'delivered'], true);
+
+        return [
+            'start' => $item->isServiceLine() && $activeOrder && $status === 'not_started',
+            'complete' => $item->isServiceLine() && $activeOrder && $status === 'in_progress',
         ];
     }
 

@@ -7,7 +7,9 @@ use App\Models\PaymentPreference;
 use App\Models\PaymentTransaction;
 use App\Models\PaymentWebhookEvent;
 use App\Models\Product;
+use App\Models\User;
 use App\Services\InventoryService;
+use App\Services\OrderFulfillmentService;
 use App\Services\OrderPaymentService;
 use App\Services\OrderStateService;
 use App\Services\PaymentGateway\MercadoPagoGateway;
@@ -72,6 +74,37 @@ class PaymentApprovedOrderSecondRemotePaymentTest extends TestCase
             $this->assertCount(0, $writes);
             $this->assertTrue(hash_equals($before, $this->snapshot($order, $preference, $product, $secondId)), 'A second capture must not alter the approved payment or inventory.');
             $this->assertSame(1, PaymentTransaction::where('order_id', $order->id)->where('status', PaymentTransaction::APPROVED)->count());
+        });
+    }
+
+    public function test_late_approved_webhook_after_operational_cancellation_is_durably_routed_to_manual_review(): void
+    {
+        $this->withRemoteLink(function ($transport, $order, $preference) {
+            config(['payment.mercadopago.webhook_secret' => $this->secret]);
+            app(OrderFulfillmentService::class)->cancelFulfillment($order, User::factory()->create(['role' => 'admin', 'is_active' => true]), 'Cancelación QA antes de notificación tardía');
+            $order->refresh();
+            $transport->payment['status'] = 'approved';
+            $paymentId = (string) $transport->paymentId;
+            $body = ['id' => 'late-event-'.bin2hex(random_bytes(8)), 'type' => 'payment', 'action' => 'payment.updated', 'data' => ['id' => $paymentId]];
+            $headers = $this->signedHeaders($paymentId, 'late-request-'.bin2hex(random_bytes(8)));
+
+            $response = $this->postJson('/api/v1/payment/webhook', $body, $headers);
+
+            $this->assertSame(202, $response->status());
+            $this->assertSame(['status' => 'review_required', 'code' => PaymentFinancialReviewException::MANUAL_RECONCILIATION_REQUIRED], $response->json());
+            $event = PaymentWebhookEvent::sole();
+            $this->assertSame(PaymentWebhookEvent::REVIEW_REQUIRED, $event->status);
+            $this->assertSame(PaymentWebhookEvent::MANUAL_RECONCILIATION_REQUIRED, $event->failure_reason);
+            $this->assertSame($paymentId, $event->provider_payment_id);
+            $this->assertSame('pending', $order->fresh()->payment_status);
+            $this->assertSame(0, PaymentTransaction::where('order_id', $order->id)->count());
+            $this->assertSame(0, $order->reservations()->where('status', 'active')->count());
+
+            $beforeCalls = count($transport->calls);
+            $repeat = $this->postJson('/api/v1/payment/webhook', $body, $headers);
+            $this->assertSame(202, $repeat->status());
+            $this->assertSame($beforeCalls, count($transport->calls), 'The durable review event is not re-fetched on duplicate notification.');
+            $this->assertSame(1, PaymentWebhookEvent::where('provider_payment_id', $paymentId)->count());
         });
     }
 

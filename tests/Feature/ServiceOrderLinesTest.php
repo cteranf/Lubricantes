@@ -2,13 +2,14 @@
 
 namespace Tests\Feature;
 
-use App\Exceptions\PaymentRefundConflictException;
 use App\Models\Branch;
 use App\Models\CatalogService;
 use App\Models\InventoryMovement;
 use App\Models\InventoryReservation;
 use App\Models\Order;
 use App\Models\OrderFulfillmentHistory;
+use App\Models\OrderItem;
+use App\Models\OrderServiceExecutionEvent;
 use App\Models\PaymentRefund;
 use App\Models\PaymentTransaction;
 use App\Models\Product;
@@ -18,11 +19,11 @@ use App\Models\WarehouseInventory;
 use App\Services\CommercialOrderPdfService;
 use App\Services\InventoryReservationExpirationService;
 use App\Services\InventoryService;
-use App\Services\OrderFulfillmentService;
 use App\Services\TreasuryPaymentRefundService;
+use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
-use Illuminate\Validation\ValidationException;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
@@ -67,7 +68,7 @@ class ServiceOrderLinesTest extends TestCase
             ->assertJsonPath('order.service_execution_status', 'pending_outside_delivery_flow')
             ->assertJsonPath('order.items.0.line_type', 'service')
             ->assertJsonPath('order.reservation_status', 'not_applicable')
-            ->assertJsonPath('timeline.1.status', 'service_pending');
+            ->assertJsonPath('timeline.1.status', 'service_not_started');
         $this->assertNull($tracking->json('order.items.0.reservation'));
 
         $admin = User::factory()->create(['role' => 'admin', 'is_active' => true]);
@@ -114,10 +115,11 @@ class ServiceOrderLinesTest extends TestCase
         $this->writePdfArtifact('SERVICE_ONLY_CONSTANCY_PDF_OUTPUT', $constancyPdf);
     }
 
-    public function test_service_only_paid_order_refund_is_rejected_without_side_effects_and_constancy_stays_coherent(): void
+    public function test_service_only_order_can_be_operationally_cancelled_then_refunded_once_by_treasury(): void
     {
         $customer = User::factory()->create(['role' => 'customer', 'is_active' => true]);
         $treasury = User::factory()->create(['role' => 'treasury', 'is_active' => true]);
+        $admin = User::factory()->create(['role' => 'admin', 'is_active' => true]);
         $branch = $this->branch();
         $service = $this->service('REFUND-SVC', 'Servicio sintético sujeto a revisión', '89.90');
         Sanctum::actingAs($customer);
@@ -156,49 +158,190 @@ class ServiceOrderLinesTest extends TestCase
         $this->assertSame('179.80', $payment->amount);
         $this->assertSame(PaymentTransaction::approvedScopeKeyForOrder((int) $order->id), $payment->getRawOriginal('approved_scope_key'));
 
-        $orderBefore = $this->serviceRefundOrderSnapshot($order);
-        $paymentBefore = $this->serviceRefundPaymentSnapshot($payment);
         $inventoryBefore = $this->serviceRefundInventorySnapshot($order);
-        $historyCountBefore = OrderFulfillmentHistory::query()->where('order_id', $order->id)->count();
+        Sanctum::actingAs($admin);
+        $cancel = $this->postJson('/api/v1/admin/orders/'.$order->id.'/fulfillment/cancel', ['reason' => 'QA: cancelación operativa de servicio'])->assertOk();
+        $cancel->assertJsonPath('fulfillment.actions.cancel', false);
+        $this->getJson('/api/v1/admin/orders/'.$order->id.'/fulfillment')->assertOk()
+            ->assertJsonPath('order.items.0.execution_status', 'cancelled');
+        $this->assertSame('approved', $order->fresh()->payment_status);
+        $this->assertSame('canceled', $order->fresh()->status);
+        $this->assertSame(Order::FULFILLMENT_CANCELED, $order->fresh()->fulfillment_status);
+        $eventCount = OrderServiceExecutionEvent::query()->where('order_item_id', $order->items->sole()->id)->count();
+        $historyCount = OrderFulfillmentHistory::query()->where('order_id', $order->id)->count();
+        $this->postJson('/api/v1/admin/orders/'.$order->id.'/fulfillment/cancel', ['reason' => 'Repetición'])->assertOk();
+        $this->assertSame($eventCount, OrderServiceExecutionEvent::query()->where('order_item_id', $order->items->sole()->id)->count());
+        $this->assertSame($historyCount, OrderFulfillmentHistory::query()->where('order_id', $order->id)->count());
 
-        try {
-            app(OrderFulfillmentService::class)->cancelFulfillment($order, $treasury, 'QA: servicio');
-            $this->fail('La preparación operativa no debe cancelar una orden solo de servicios.');
-        } catch (ValidationException $exception) {
-            $this->assertSame(
-                'Los servicios permanecen pendientes de coordinación fuera del flujo de preparación y entrega.',
-                $exception->errors()['fulfillment'][0]
-            );
-        }
-
-        foreach ([1, 2] as $_attempt) {
-            try {
-                app(TreasuryPaymentRefundService::class)->markPending($order, $treasury, 'Solicitud sintética QA');
-                $this->fail('El refund debe rechazarse mientras el pedido no cumpla el estado operativo exigido.');
-            } catch (PaymentRefundConflictException $exception) {
-                $this->assertSame('La operación de reembolso no es compatible con el estado actual.', $exception->getMessage());
-            }
-        }
-
-        $this->assertSame($orderBefore, $this->serviceRefundOrderSnapshot($order));
-        $this->assertSame($paymentBefore, $this->serviceRefundPaymentSnapshot($payment));
-        $this->assertSame($inventoryBefore, $this->serviceRefundInventorySnapshot($order));
-        $this->assertSame($historyCountBefore, OrderFulfillmentHistory::query()->where('order_id', $order->id)->count());
-        $this->assertSame(0, PaymentRefund::query()->where('original_payment_transaction_id', $payment->id)->count());
+        $refundService = app(TreasuryPaymentRefundService::class);
+        $pending = $refundService->markPending($order->fresh(), $treasury, 'Solicitud sintética QA');
+        $this->assertSame($pending->id, $refundService->markPending($order->fresh(), $treasury, 'Solicitud sintética QA')->id);
+        $this->assertSame('refund_pending', $order->fresh()->payment_status);
         $this->assertSame(0, PaymentTransaction::query()->where('order_id', $order->id)->where('transaction_type', PaymentTransaction::REFUND)->count());
+        $completed = $refundService->complete($pending->id, (int) $treasury->id, 'SYNTHETIC-REFUND-SERVICE');
+        $this->assertSame(PaymentRefund::COMPLETED, $completed->status);
+        $this->assertSame(PaymentRefund::COMPLETED, $refundService->complete($pending->id, (int) $treasury->id, 'SYNTHETIC-REFUND-SERVICE')->status);
+        $this->assertSame('refunded', $order->fresh()->payment_status);
+        $this->assertSame($inventoryBefore, $this->serviceRefundInventorySnapshot($order));
+        $this->assertSame(1, PaymentRefund::query()->where('original_payment_transaction_id', $payment->id)->count());
+        $this->assertSame(1, PaymentTransaction::query()->where('order_id', $order->id)->where('transaction_type', PaymentTransaction::REFUND)->count());
 
         $availability = app(CommercialOrderPdfService::class)->availability($order->fresh());
         $this->assertTrue($availability['payment_constancy_available']);
         $this->assertSame('179.80', $availability['approved_amount']);
-        $this->assertSame('0.00', $availability['refunded_amount']);
-        $this->assertSame('0.00', $availability['pending_refund_amount']);
-        $this->assertSame('179.80', $availability['net_received_amount']);
-        $this->assertSame('Pago completo', $availability['payment_progress_label']);
+        $this->assertSame('179.80', $availability['refunded_amount']);
+        $this->assertSame('0.00', $availability['net_received_amount']);
+        $this->assertSame('Pedido reembolsado', $availability['payment_progress_label']);
 
         Sanctum::actingAs($customer);
         $constancy = $this->get('/api/v1/orders/'.$order->id.'/commercial-documents/payment-constancy')
             ->assertOk()->assertHeader('content-type', 'application/pdf')->getContent();
         $this->assertStringStartsWith('%PDF-', $constancy);
+    }
+
+    public function test_service_execution_transitions_are_audited_and_block_cancel_after_start_or_for_unknown_history(): void
+    {
+        $customer = User::factory()->create(['role' => 'customer', 'is_active' => true]);
+        $admin = User::factory()->create(['role' => 'admin', 'is_active' => true]);
+        $order = $this->serviceOnlyOrder($customer, $this->branch(), $this->service('EXEC-SVC', 'Servicio ejecución', '50.00'));
+        $line = $order->items->sole();
+        Sanctum::actingAs($customer);
+        $this->postJson('/api/v1/admin/orders/'.$order->id.'/service-lines/'.$line->id.'/start')->assertForbidden();
+        Sanctum::actingAs($admin);
+        $this->postJson('/api/v1/admin/orders/'.$order->id.'/service-lines/'.$line->id.'/complete')->assertUnprocessable();
+        $this->postJson('/api/v1/admin/orders/'.$order->id.'/service-lines/'.$line->id.'/start', ['observation' => 'Inicio QA'])->assertOk()
+            ->assertJsonPath('execution_status', 'in_progress');
+        $this->postJson('/api/v1/admin/orders/'.$order->id.'/service-lines/'.$line->id.'/start')->assertOk();
+        $this->postJson('/api/v1/admin/orders/'.$order->id.'/fulfillment/cancel', ['reason' => 'No cancelar'])->assertUnprocessable();
+        $this->postJson('/api/v1/admin/orders/'.$order->id.'/service-lines/'.$line->id.'/complete', ['observation' => 'Fin QA'])->assertOk()
+            ->assertJsonPath('execution_status', 'completed');
+        $this->postJson('/api/v1/admin/orders/'.$order->id.'/service-lines/'.$line->id.'/complete')->assertOk();
+        $this->assertSame(3, OrderServiceExecutionEvent::query()->where('order_item_id', $line->id)->count());
+
+        $unknownOrder = $this->serviceOnlyOrder($customer, $this->branch(), $this->service('UNKNOWN-SVC', 'Servicio histórico', '25.00'));
+        $unknownLine = OrderItem::query()->create([
+            'order_id' => $unknownOrder->id, 'line_type' => 'service', 'service_id' => $this->service('UNKNOWN-SVC-2', 'Servicio sin historial', '10.00')->id,
+            'product_name' => 'Servicio sin historial', 'line_name_snapshot' => 'Servicio sin historial', 'line_code_snapshot' => 'UNKNOWN-SVC-2',
+            'quantity' => 1, 'price' => '10.00', 'regular_price' => '10.00', 'subtotal' => '10.00',
+        ]);
+        Sanctum::actingAs($admin);
+        $this->getJson('/api/v1/admin/orders/'.$unknownOrder->id.'/fulfillment')->assertOk()
+            ->assertJsonPath('order.items.1.execution_status', 'unknown')
+            ->assertJsonPath('fulfillment.actions.cancel', false);
+        $this->postJson('/api/v1/admin/orders/'.$unknownOrder->id.'/fulfillment/cancel', ['reason' => 'Bloqueo histórico'])->assertUnprocessable();
+    }
+
+    public function test_unpaid_service_order_cancels_without_inventory_and_mixed_order_blocks_cancel_after_service_start(): void
+    {
+        $customer = User::factory()->create(['role' => 'customer', 'is_active' => true]);
+        $admin = User::factory()->create(['role' => 'admin', 'is_active' => true]);
+        $branch = $this->branch();
+        $service = $this->service('CANCEL-SVC', 'Servicio cancelable', '30.00');
+        $unpaid = $this->serviceOnlyOrder($customer, $branch, $service);
+        Sanctum::actingAs($admin);
+        $this->postJson('/api/v1/admin/orders/'.$unpaid->id.'/fulfillment/cancel', ['reason' => 'Cliente desistió'])->assertOk();
+        $this->assertSame('pending', $unpaid->fresh()->payment_status);
+        $this->assertSame('cancelled', $unpaid->items->sole()->load('serviceExecutionEvents')->serviceExecutionStatus());
+        $this->assertSame(0, InventoryReservation::query()->where('order_id', $unpaid->id)->count());
+        $this->assertSame(0, InventoryMovement::query()->where('reference_id', (string) $unpaid->id)->count());
+
+        $product = Product::create(['name' => 'Producto mixto QA', 'slug' => 'mixed-'.Str::uuid(), 'sku' => 'MIX-'.Str::upper(Str::random(6)), 'price' => '12.00', 'is_active' => true]);
+        $warehouse = app(InventoryService::class)->defaultWarehouse();
+        app(InventoryService::class)->initializeProduct($product, 3, $warehouse);
+        Sanctum::actingAs($customer);
+        $created = $this->postJson('/api/v1/orders', [
+            'checkout_token' => (string) Str::uuid(), 'delivery_type' => 'pickup', 'pickup_branch_id' => $branch->id,
+            'payment_method' => 'transferencia',
+            'items' => [['product_id' => $product->id, 'quantity' => 1], ['line_type' => 'service', 'service_id' => $service->id, 'quantity' => 1]],
+        ])->assertCreated();
+        $mixed = Order::with('items')->findOrFail($created->json('id'));
+        $serviceLine = $mixed->items->firstWhere('line_type', 'service');
+        Sanctum::actingAs($admin);
+        $this->postJson('/api/v1/admin/orders/'.$mixed->id.'/service-lines/'.$serviceLine->id.'/start')->assertOk();
+        $this->getJson('/api/v1/admin/orders/'.$mixed->id.'/fulfillment')->assertOk()->assertJsonPath('fulfillment.actions.cancel', false);
+        $this->postJson('/api/v1/admin/orders/'.$mixed->id.'/fulfillment/cancel', ['reason' => 'Debe bloquearse'])->assertUnprocessable();
+        $this->assertSame('pending', $mixed->fresh()->status);
+        $this->assertSame(0, InventoryMovement::query()->where('reference_id', (string) $mixed->id)->count());
+        $this->assertSame(1, InventoryReservation::query()->where('order_id', $mixed->id)->where('status', 'active')->count());
+        $balance = WarehouseInventory::query()->where('warehouse_id', $warehouse->id)->where('product_id', $product->id)->firstOrFail();
+        $this->assertSame(3, (int) $balance->quantity);
+        $this->assertSame(1, (int) $balance->reserved_quantity);
+        $this->assertSame(0, OrderFulfillmentHistory::query()->where('order_id', $mixed->id)->where('to_status', 'canceled')->count());
+    }
+
+    public function test_mixed_order_cancellation_returns_only_product_inventory_when_service_is_unstarted(): void
+    {
+        $customer = User::factory()->create(['role' => 'customer', 'is_active' => true]);
+        $admin = User::factory()->create(['role' => 'admin', 'is_active' => true]);
+        $branch = $this->branch();
+        $service = $this->service('MIX-CANCEL-SVC', 'Servicio mixto sin iniciar', '30.00');
+        $product = Product::create(['name' => 'Producto mixto a reponer', 'slug' => 'mixed-return-'.Str::uuid(), 'sku' => 'MIXRET-'.Str::upper(Str::random(6)), 'price' => '12.00', 'is_active' => true]);
+        $warehouse = app(InventoryService::class)->defaultWarehouse();
+        app(InventoryService::class)->initializeProduct($product, 3, $warehouse);
+
+        Sanctum::actingAs($customer);
+        $created = $this->postJson('/api/v1/orders', [
+            'checkout_token' => (string) Str::uuid(),
+            'delivery_type' => 'pickup',
+            'pickup_branch_id' => $branch->id,
+            'payment_method' => 'pago_en_sede',
+            'items' => [
+                ['product_id' => $product->id, 'quantity' => 1],
+                ['line_type' => 'service', 'service_id' => $service->id, 'quantity' => 1],
+            ],
+        ])->assertCreated();
+        $order = Order::with('items')->findOrFail($created->json('id'));
+        $serviceLine = $order->items->firstWhere('line_type', 'service');
+
+        Sanctum::actingAs($admin);
+        $this->postJson('/api/v1/admin/orders/'.$order->id.'/fulfillment/start-preparation')->assertOk();
+        $this->assertSame(2, (int) WarehouseInventory::query()->where('warehouse_id', $warehouse->id)->where('product_id', $product->id)->value('quantity'));
+        $this->postJson('/api/v1/admin/orders/'.$order->id.'/fulfillment/cancel', ['reason' => 'Cancelación mixta QA'])->assertOk();
+        $this->postJson('/api/v1/admin/orders/'.$order->id.'/fulfillment/cancel', ['reason' => 'Repetición QA'])->assertOk();
+
+        $balance = WarehouseInventory::query()->where('warehouse_id', $warehouse->id)->where('product_id', $product->id)->firstOrFail();
+        $this->assertSame(3, (int) $balance->quantity);
+        $this->assertSame(0, (int) $balance->reserved_quantity);
+        $this->assertSame(1, InventoryMovement::query()->where('type', 'cancellation_return')->where('reference_id', (string) $order->id)->count());
+        $this->assertSame('cancelled', $serviceLine->load('serviceExecutionEvents')->serviceExecutionStatus());
+        $this->assertSame(2, OrderServiceExecutionEvent::query()->where('order_item_id', $serviceLine->id)->count());
+        $this->assertSame('pending', $order->fresh()->payment_status);
+        $this->assertSame(1, OrderFulfillmentHistory::query()->where('order_id', $order->id)->where('to_status', 'canceled')->count());
+        $this->assertSame(0, InventoryMovement::query()->where('order_item_id', $serviceLine->id)->count());
+    }
+
+    public function test_service_execution_audit_is_immutable_even_for_bulk_updates_and_deletes(): void
+    {
+        $customer = User::factory()->create(['role' => 'customer', 'is_active' => true]);
+        $admin = User::factory()->create(['role' => 'admin', 'is_active' => true]);
+        $order = $this->serviceOnlyOrder($customer, $this->branch(), $this->service('AUDIT-SVC', 'Servicio auditado', '15.00'));
+        $event = OrderServiceExecutionEvent::query()->where('order_item_id', $order->items->sole()->id)->sole();
+        Sanctum::actingAs($admin);
+        $this->postJson('/api/v1/admin/orders/'.$order->id.'/service-lines/'.$order->items->sole()->id.'/start')->assertOk();
+        $event = OrderServiceExecutionEvent::query()->where('order_item_id', $order->items->sole()->id)->orderByDesc('id')->firstOrFail();
+        try {
+            DB::table('order_service_execution_events')->where('id', $event->id)->update(['observation' => 'alteración']);
+            $this->fail('La auditoría debe rechazar actualizaciones masivas.');
+        } catch (QueryException) {
+            $this->assertSame('started', $event->fresh()->event_type);
+        }
+        try {
+            DB::table('order_service_execution_events')->where('id', $event->id)->delete();
+            $this->fail('La auditoría debe rechazar borrados masivos.');
+        } catch (QueryException) {
+            $this->assertDatabaseHas('order_service_execution_events', ['id' => $event->id]);
+        }
+    }
+
+    private function serviceOnlyOrder(User $customer, Branch $branch, CatalogService $service): Order
+    {
+        Sanctum::actingAs($customer);
+        $response = $this->postJson('/api/v1/orders', [
+            'checkout_token' => (string) Str::uuid(), 'delivery_type' => 'pickup', 'pickup_branch_id' => $branch->id,
+            'payment_method' => 'transferencia', 'items' => [['line_type' => 'service', 'service_id' => $service->id, 'quantity' => 1]],
+        ])->assertCreated();
+
+        return Order::with('items')->findOrFail($response->json('id'));
     }
 
     public function test_mixed_checkout_snapshots_both_types_and_reserves_only_products(): void

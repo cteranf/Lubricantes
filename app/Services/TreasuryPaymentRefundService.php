@@ -10,6 +10,7 @@ use App\Models\OrderDelivery;
 use App\Models\OrderFulfillmentHistory;
 use App\Models\OrderHandlingProcess;
 use App\Models\OrderItem;
+use App\Models\OrderServiceExecutionEvent;
 use App\Models\PaymentRefund;
 use App\Models\PaymentResolutionCase;
 use App\Models\PaymentResolutionHistory;
@@ -315,11 +316,22 @@ class TreasuryPaymentRefundService
         // Locate products only; all item evidence is then read under ordered locks.
         $locatedProducts = OrderItem::query()->where('order_id', $order->id)->where('line_type', 'product')->pluck('product_id');
         $globalItems = OrderItem::query()->where(fn ($query) => $query
-            ->where(fn ($orderItems) => $orderItems->where('order_id', $order->id)->where('line_type', 'product'))
+            ->where('order_id', $order->id)
             ->orWhereIn('product_id', $locatedProducts))
             ->orderBy('id')->lockForUpdate()->get();
-        $items = $globalItems->where('order_id', $order->id)->values();
+        $orderLines = $globalItems->where('order_id', $order->id)->values();
+        $items = $orderLines->where('line_type', 'product')->values();
         $this->assertInventoryItems($items);
+        $serviceLineIds = $orderLines->where('line_type', 'service')->pluck('id');
+        if ($serviceLineIds->isNotEmpty()) {
+            $events = OrderServiceExecutionEvent::query()->whereIn('order_item_id', $serviceLineIds)
+                ->orderBy('order_item_id')->orderBy('id')->lockForUpdate()->get()->groupBy('order_item_id');
+            foreach ($serviceLineIds as $serviceLineId) {
+                if ($events->get($serviceLineId)?->last()?->to_status !== OrderServiceExecutionEvent::CANCELLED) {
+                    $this->conflict();
+                }
+            }
+        }
 
         $requiredPairs = $items->map(fn (OrderItem $item) => [
             'warehouse_id' => (int) $item->warehouse_id,

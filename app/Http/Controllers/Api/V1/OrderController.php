@@ -9,6 +9,7 @@ use App\Models\Branch;
 use App\Models\CatalogService;
 use App\Models\InventoryReservation;
 use App\Models\Order;
+use App\Models\OrderServiceExecutionEvent;
 use App\Models\PaymentSubmission;
 use App\Models\UserAddress;
 use App\Services\CheckoutPriceConfirmationService;
@@ -521,6 +522,17 @@ class OrderController extends Controller
                         'promotion_id' => $itemData['promotion_id'], 'price' => $itemData['price'], 'subtotal' => $itemData['subtotal'],
                         'tax_snapshot' => $taxSnapshot['lines'][$itemIndex] ?? null,
                     ]);
+                    if ($itemData['line_type'] === 'service') {
+                        OrderServiceExecutionEvent::query()->create([
+                            'order_item_id' => $item->id,
+                            'from_status' => null,
+                            'to_status' => OrderServiceExecutionEvent::NOT_STARTED,
+                            'event_type' => 'registered_at_checkout',
+                            'actor_id' => $request->user()?->id,
+                            'idempotency_key' => 'service-execution-line-'.$item->id.'-'.OrderServiceExecutionEvent::NOT_STARTED,
+                            'created_at' => now(),
+                        ]);
+                    }
                     if ($itemData['product']) {
                         $item->setRelation('product', $itemData['product']);
                         $item->setRelation('warehouse', $warehouse);

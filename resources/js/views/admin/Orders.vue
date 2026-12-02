@@ -218,9 +218,10 @@
                     <template v-else>
                         <template v-for="section in modalSections" :key="section">
                             <section v-if="section === 'service'" class="rounded-2xl border border-blue-200 bg-blue-50 p-4 sm:p-5" aria-labelledby="service-pending-title">
-                                <h3 id="service-pending-title" class="font-bold text-blue-950">Servicio pendiente de coordinación</h3>
-                                <p class="mt-1 text-sm text-blue-900">El pago no registra la ejecución. La coordinación del servicio permanece fuera del flujo operativo disponible.</p>
-                                <ul class="mt-3 list-inside list-disc text-sm text-blue-950"><li v-for="(name, index) in selectedOrder.items?.filter(item => item.line_type === 'service') || []" :key="index">{{ name.name || name.service?.name || 'Servicio no disponible' }} · {{ name.quantity }} × {{ moneyLabel(name.price) }}</li></ul>
+                                <h3 id="service-pending-title" class="font-bold text-blue-950">Ejecución de servicios</h3>
+                                <p class="mt-1 text-sm text-blue-900">El pago y el recojo comercial no indican que el trabajo se haya ejecutado. Registra el inicio antes del trabajo físico.</p>
+                                <ul class="mt-3 divide-y divide-blue-200 text-sm text-blue-950"><li v-for="item in selectedOrder.items?.filter(line => line.line_type === 'service') || []" :key="item.id" class="flex flex-wrap items-center justify-between gap-3 py-3"><div><p class="font-semibold">{{ item.name || item.service?.name || 'Servicio no disponible' }} · {{ item.quantity }} × {{ moneyLabel(item.price) }}</p><p class="mt-1">Estado: {{ executionStatusLabel(item.execution_status) }}</p><p v-for="event in item.execution_history || []" :key="`${event.status}-${event.created_at}`" class="mt-1 text-xs">{{ executionEventLabel(event.event) }} · {{ event.actor?.name || 'Usuario no disponible' }} · {{ formatDate(event.created_at) }}<template v-if="event.observation"> · {{ event.observation }}</template></p></div><div class="flex gap-2"><Button v-if="item.execution_actions?.start" type="button" label="Registrar inicio" icon="pi pi-play" size="small" :disabled="actionLoading" @click="runServiceAction(item, 'start')"/><Button v-if="item.execution_actions?.complete" type="button" label="Registrar finalización" icon="pi pi-check" severity="success" size="small" :disabled="actionLoading" @click="runServiceAction(item, 'complete')"/></div></li></ul>
+                                <p v-if="fulfillment.actions?.cancel" class="mt-3 text-sm text-slate-700">La cancelación operativa no cambia el pago ni inicia una devolución. Si existe un pago aprobado, Tesorería evalúa cualquier refund por su flujo independiente.</p>
                             </section>
                             <section v-if="section === 'final'" class="rounded-2xl border p-4 sm:p-5" :class="fulfillment.status === 'canceled' ? 'border-slate-300 bg-slate-100' : 'border-emerald-200 bg-emerald-50'" aria-live="polite">
                                 <h3 class="font-bold text-slate-950">{{ fulfillment.status === 'canceled' ? 'Pedido cancelado' : selectedOrder.delivery_type === 'pickup' ? 'Pedido recogido' : 'Pedido entregado' }}</h3>
@@ -548,6 +549,8 @@ function stateClass(status) { return ({ preparing: 'order-state--preparing', rea
 function paymentStatusLabel(status) { return ({ pending: 'Pendiente', approved: 'Aprobado', rejected: 'Rechazado', refund_pending: 'Reembolso pendiente', refunded: 'Reembolsado' })[status] || 'Estado no disponible'; }
 function paymentStatusSeverity(status) { return ({ pending: 'warn', approved: 'success', rejected: 'danger', refund_pending: 'warn', refunded: 'secondary' })[status] || 'secondary'; }
 function paymentMethodLabel(method) { return ({ card: 'Tarjeta', transferencia: 'Transferencia bancaria', contra_entrega: 'Pago contraentrega', pago_en_sede: 'Pago en sede', mercadopago: 'Mercado Pago' })[method] || 'Método no disponible'; }
+function executionStatusLabel(status) { return ({ not_started: 'Sin iniciar', in_progress: 'En curso', completed: 'Completado', cancelled: 'Cancelado', unknown: 'Sin evidencia histórica' })[status] || 'Estado no disponible'; }
+function executionEventLabel(event) { return ({ registered_at_checkout: 'Registrado al comprar', started: 'Inicio registrado', completed: 'Finalización registrada', cancelled: 'Cancelación operativa registrada' })[event] || 'Cambio registrado'; }
 function reservationLabel(status) { return ({ active: 'Activa', expired: 'Vencida', consumed: 'Consumida', released: 'Liberada', not_applicable: 'No requiere inventario' })[status] || (status ? 'Estado no disponible' : 'Histórica'); }
 function reservationSeverity(status) { return ({ active: 'info', expired: 'warn', consumed: 'success', released: 'secondary' })[status] || 'secondary'; }
 function moneyLabel(value) { const amount = Number(value); return Number.isFinite(amount) ? new Intl.NumberFormat('es-PE', { style: 'currency', currency: 'PEN' }).format(amount) : 'S/ —'; }
@@ -662,7 +665,7 @@ onBeforeUnmount(() => {
 function handlingUpdated(summary) { handling.value = summary; fulfillment.value.picking_packing = summary; fulfillment.value.actions.mark_ready = Boolean(summary.actions?.mark_ready); }
 async function deliveryUpdated(value) { delivery.value = value; if (value.order?.fulfillment_status === 'delivered' && selectedOrder.value) await openOrder({ ...selectedOrder.value, delivery_type: 'delivery' }); await list.load(); }
 function confirmAction(action) {
-    const messages = { approve: '¿Confirmar la recepción de la transferencia?', start: '¿Iniciar la preparación?', ready: selectedOrder.value.delivery_type === 'pickup' ? '¿Marcar como listo para recoger e iniciar el plazo de 10 días hábiles?' : '¿Marcar como listo?', picked: '¿Confirmar que el cliente recogió el pedido?', delivered: '¿Marcar como entregado?', cancel: 'La cancelación afectará la reserva o el inventario consumido.' };
+    const messages = { approve: '¿Confirmar la recepción de la transferencia?', start: '¿Iniciar la preparación?', ready: selectedOrder.value.delivery_type === 'pickup' ? '¿Marcar como listo para recoger e iniciar el plazo de 10 días hábiles?' : '¿Marcar como listo?', picked: '¿Confirmar que el cliente recogió el pedido?', delivered: '¿Marcar como entregado?', cancel: selectedOrder.value.service_only ? '¿Cancelar operativamente el pedido? Esto no cambia el pago ni inicia una devolución.' : 'La cancelación afectará la reserva o el inventario consumido.' };
     confirm.require({ message: messages[action], header: 'Confirmación', accept: () => runAction(action) });
 }
 async function runAction(action) {
@@ -689,6 +692,24 @@ async function runAction(action) {
         const contextWasCurrent = actionContextIsCurrent(context);
         if (activeActionsByOrder.get(targetOrderId)?.sequence === sequence) activeActionsByOrder.delete(targetOrderId);
         if (contextWasCurrent) actionLoading.value = false;
+    }
+}
+async function runServiceAction(item, action) {
+    const order = selectedOrder.value;
+    if (!order || actionLoading.value || item.line_type !== 'service') return;
+    if (action === 'start' && !window.confirm('Registra el inicio antes de comenzar el trabajo físico. ¿Continuar?')) return;
+    const observation = window.prompt('Observación opcional:') || null;
+    actionLoading.value = true;
+    try {
+        const { data } = await api.post(`/admin/orders/${order.id}/service-lines/${item.id}/${action}`, { observation });
+        if (selectedOrder.value?.id !== order.id) return;
+        const items = order.items.map(line => line.id === item.id ? { ...line, execution_status: data.execution_status, execution_history: data.history, execution_actions: { start: action === 'complete' ? false : data.execution_status === 'not_started', complete: data.execution_status === 'in_progress' } } : line);
+        selectedOrder.value = { ...order, items };
+        toast.add({ severity: 'success', summary: action === 'start' ? 'Inicio registrado' : 'Finalización registrada', life: 3000 });
+    } catch (error) {
+        showActionError(error);
+    } finally {
+        actionLoading.value = false;
     }
 }
 function safeActionErrorMessage(error) {

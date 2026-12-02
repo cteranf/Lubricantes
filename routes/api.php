@@ -285,6 +285,8 @@ Route::prefix('v1')->group(function () {
             Route::post('/orders/{order}/fulfillment/picked-up', [AdminOrderFulfillmentController::class, 'pickedUp'])->middleware('deny_pos_order_mutation')->name('orders.fulfillment.picked-up');
             Route::post('/orders/{order}/fulfillment/delivered', [AdminOrderFulfillmentController::class, 'delivered'])->middleware('deny_pos_order_mutation')->name('orders.fulfillment.delivered');
             Route::post('/orders/{order}/fulfillment/cancel', [AdminOrderFulfillmentController::class, 'cancel'])->middleware('deny_pos_order_mutation')->name('orders.fulfillment.cancel');
+            Route::post('/orders/{order}/service-lines/{orderItem}/start', [AdminOrderFulfillmentController::class, 'startService'])->middleware('deny_pos_order_mutation')->name('orders.service-lines.start');
+            Route::post('/orders/{order}/service-lines/{orderItem}/complete', [AdminOrderFulfillmentController::class, 'completeService'])->middleware('deny_pos_order_mutation')->name('orders.service-lines.complete');
             Route::get('/orders/{order}/picking-packing', [AdminOrderPickingPackingController::class, 'show'])->name('orders.handling.show');
             Route::post('/orders/{order}/picking/start', [AdminOrderPickingPackingController::class, 'startPicking'])->middleware('deny_pos_order_mutation')->name('orders.picking.start');
             Route::patch('/orders/{order}/picking/items/{orderItem}', [AdminOrderPickingPackingController::class, 'updatePicked'])->middleware('deny_pos_order_mutation')->name('orders.picking.items.update');
