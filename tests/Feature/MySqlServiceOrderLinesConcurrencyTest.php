@@ -10,6 +10,10 @@ use App\Models\Order;
 use App\Models\OrderServiceExecutionEvent;
 use App\Models\PaymentSubmission;
 use App\Models\PaymentTransaction;
+use App\Models\ServiceBranchAssignment;
+use App\Models\ServiceBranchAssignmentEvent;
+use App\Models\ServiceWorkOrder;
+use App\Models\ServiceWorkOrderAudit;
 use App\Models\User;
 use App\Models\Warehouse;
 use Illuminate\Support\Facades\Artisan;
@@ -147,6 +151,8 @@ class MySqlServiceOrderLinesConcurrencyTest extends TestCase
         $this->assertSame($firstResult['order_id'], $secondResult['order_id']);
         $orderId = $firstResult['order_id'];
         $this->assertSame(1, DB::table('orders')->where('checkout_token', $payload['checkout_token'])->count());
+        $this->assertSame(1, DB::table('service_work_orders')->where('order_id', $orderId)->count());
+        $this->assertSame(1, DB::table('service_work_order_audits')->where('service_work_order_id', DB::table('service_work_orders')->where('order_id', $orderId)->value('id'))->where('event', 'created')->count());
         $this->assertDatabaseHas('order_items', [
             'order_id' => $orderId,
             'line_type' => 'service',
@@ -161,7 +167,7 @@ class MySqlServiceOrderLinesConcurrencyTest extends TestCase
 
     public function test_service_start_and_cancellation_race_serializes_on_the_order_lock(): void
     {
-        [$order, $line, $admin] = $this->serviceOrderFixture();
+        [$order, $line, $admin] = $this->serviceOrderFixture(readyForExecution: true);
         $startAccount = ['token' => $admin->createToken('service-start-race')->plainTextToken, 'path' => '/api/v1/admin/orders/'.$order->id.'/service-lines/'.$line->id.'/start', 'method' => 'POST', 'payload' => []];
         $cancelAccount = ['token' => $admin->createToken('service-cancel-race')->plainTextToken, 'path' => '/api/v1/admin/orders/'.$order->id.'/fulfillment/cancel', 'method' => 'POST', 'payload' => ['reason' => 'Cancelación concurrente QA']];
 
@@ -183,6 +189,47 @@ class MySqlServiceOrderLinesConcurrencyTest extends TestCase
         $this->assertSame(0, InventoryReservation::query()->where('order_id', $order->id)->count());
         $this->assertSame(0, InventoryMovement::query()->where('reference_type', 'order')->where('reference_id', (string) $order->id)->count());
         $this->assertSame($final->status === 'canceled' ? 1 : 0, DB::table('order_fulfillment_histories')->where('order_id', $order->id)->where('to_status', 'canceled')->count());
+    }
+
+    public function test_service_execution_and_reassignment_race_keeps_the_order_lock_and_branch_rule(): void
+    {
+        [$order, $line, $admin] = $this->serviceOrderFixture(readyForExecution: true);
+        $workOrder = ServiceWorkOrder::query()->where('order_id', $order->id)->sole();
+        $assignedTechnician = User::query()->findOrFail($workOrder->assigned_to);
+        $newBranch = Branch::query()->create([
+            'code' => 'WORACE-'.Str::upper(Str::random(5)), 'name' => 'Sede secundaria QA', 'address' => 'Av. QA 500',
+            'department' => 'Lima', 'province' => 'Lima', 'district' => 'Lima', 'allows_pickup' => true,
+            'serves_public' => true, 'is_active' => true,
+        ]);
+        $newTechnician = User::factory()->create(['role' => 'service_technician', 'is_active' => true]);
+        $assignment = ServiceBranchAssignment::query()->create([
+            'branch_id' => $newBranch->id, 'user_id' => $newTechnician->id, 'assigned_by' => $admin->id,
+            'is_active' => true, 'assigned_at' => now(),
+        ]);
+        ServiceBranchAssignmentEvent::query()->create([
+            'assignment_id' => $assignment->id, 'actor_id' => $admin->id, 'event' => 'assigned',
+            'reason' => 'MySQL reassign race fixture', 'created_at' => now(),
+        ]);
+        $startAccount = [
+            'token' => $assignedTechnician->createToken('work-order-start-race')->plainTextToken,
+            'path' => '/api/v1/service-work-orders/orders/'.$order->id.'/lines/'.$line->id.'/start', 'method' => 'POST', 'payload' => [],
+        ];
+        $assignAccount = [
+            'token' => $admin->createToken('work-order-assign-race')->plainTextToken,
+            'path' => '/api/v1/service-work-orders/'.$workOrder->id.'/assign', 'method' => 'POST',
+            'payload' => ['branch_id' => $newBranch->id, 'assigned_to' => $newTechnician->id, 'reason' => 'Cambio concurrente QA'],
+        ];
+
+        [$startResult, $assignResult] = $this->raceAccounts($startAccount, $assignAccount);
+        $this->assertSame(200, $startResult['status']);
+        $this->assertSame(422, $assignResult['status']);
+        $this->assertSame($workOrder->branch_id, $workOrder->fresh()->branch_id);
+        $this->assertSame($assignedTechnician->id, $workOrder->fresh()->assigned_to);
+        $this->assertSame('in_progress', OrderServiceExecutionEvent::query()->where('order_item_id', $line->id)->orderByDesc('id')->value('to_status'));
+        $this->assertSame(1, OrderServiceExecutionEvent::query()->where('order_item_id', $line->id)->where('to_status', 'in_progress')->count());
+        $this->assertSame(1, ServiceWorkOrderAudit::query()->where('service_work_order_id', $workOrder->id)->where('event', 'assigned')->count());
+        $this->assertSame(0, InventoryReservation::query()->where('order_id', $order->id)->count());
+        $this->assertSame(0, InventoryMovement::query()->where('reference_type', 'order')->where('reference_id', (string) $order->id)->count());
     }
 
     public function test_service_cancellation_and_treasury_payment_approval_race_preserves_serialized_result(): void
@@ -220,7 +267,7 @@ class MySqlServiceOrderLinesConcurrencyTest extends TestCase
         $this->assertSame(1, DB::table('order_fulfillment_histories')->where('order_id', $order->id)->where('to_status', 'canceled')->count());
     }
 
-    private function serviceOrderFixture(bool $includeCustomer = false): array
+    private function serviceOrderFixture(bool $includeCustomer = false, bool $readyForExecution = false): array
     {
         $warehouse = Warehouse::query()->where('is_default', true)->sole();
         $branch = Branch::query()->findOrFail($warehouse->branch_id);
@@ -235,6 +282,36 @@ class MySqlServiceOrderLinesConcurrencyTest extends TestCase
             'payment_method' => 'transferencia', 'items' => [['line_type' => 'service', 'service_id' => $service->id, 'quantity' => 1]],
         ])->assertCreated();
         $order = Order::with('items')->findOrFail($response->json('id'));
+
+        if ($readyForExecution) {
+            $confirmedAt = now();
+            PaymentTransaction::forceCreate([
+                'order_id' => $order->id, 'gateway' => 'manual', 'payment_method' => 'transferencia',
+                'transaction_type' => PaymentTransaction::PAYMENT, 'status' => PaymentTransaction::APPROVED,
+                'amount' => $order->total, 'currency' => 'PEN', 'idempotency_key' => 'mysql-service-exec-'.$order->id,
+                'approved_scope_key' => PaymentTransaction::approvedScopeKeyForOrder((int) $order->id),
+                'confirmed_by' => $admin->id, 'confirmed_at' => $confirmedAt,
+            ]);
+            $order->forceFill(['payment_status' => 'approved', 'paid_at' => $confirmedAt])->save();
+            $technician = User::factory()->create(['role' => 'service_technician', 'is_active' => true]);
+            $assignment = ServiceBranchAssignment::query()->create([
+                'branch_id' => $branch->id, 'user_id' => $technician->id, 'assigned_by' => $admin->id,
+                'is_active' => true, 'assigned_at' => now(),
+            ]);
+            ServiceBranchAssignmentEvent::query()->create([
+                'assignment_id' => $assignment->id, 'actor_id' => $admin->id, 'event' => 'assigned',
+                'reason' => 'MySQL concurrency fixture', 'created_at' => now(),
+            ]);
+            ServiceWorkOrder::query()->where('order_id', $order->id)->update(['assigned_to' => $technician->id]);
+            $workOrder = ServiceWorkOrder::query()->where('order_id', $order->id)->sole();
+            ServiceWorkOrderAudit::query()->create([
+                'service_work_order_id' => $workOrder->id, 'actor_id' => $admin->id,
+                'event' => 'assigned', 'reason' => 'MySQL concurrency fixture',
+                'before_values' => ['branch_id' => $branch->id, 'assigned_to' => null],
+                'after_values' => ['branch_id' => $branch->id, 'assigned_to' => $technician->id],
+                'created_at' => now(),
+            ]);
+        }
 
         return $includeCustomer ? [$order, $order->items->sole(), $admin, $customer] : [$order, $order->items->sole(), $admin];
     }

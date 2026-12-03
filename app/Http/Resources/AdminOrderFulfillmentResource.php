@@ -314,17 +314,12 @@ class AdminOrderFulfillmentResource extends JsonResource
     private function executionActions(Model $item, Model $order): array
     {
         $status = $item->serviceExecutionStatus();
-        $posServiceAfterCounterSale = $order->getAttribute('sales_channel') === 'pos'
-            && $order->getAttribute('status') === 'delivered'
-            && $item->isServiceLine();
         $activeOrder = ! in_array($order->getAttribute('status'), ['canceled', 'rejected'], true)
-            && ($posServiceAfterCounterSale || $order->getAttribute('status') !== 'delivered')
-            && ($posServiceAfterCounterSale || $order->getAttribute('fulfillment_status') !== 'delivered')
             && $order->getAttribute('fulfillment_status') !== 'canceled';
 
         return [
-            'start' => $item->isServiceLine() && $activeOrder && $status === 'not_started',
-            'complete' => $item->isServiceLine() && $activeOrder && $status === 'in_progress',
+            'start' => $item->isServiceLine() && $activeOrder && (bool) $order->getAttribute('service_execution_available') && $status === 'not_started',
+            'complete' => $item->isServiceLine() && $activeOrder && (bool) $order->getAttribute('service_execution_available') && $status === 'in_progress',
         ];
     }
 

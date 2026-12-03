@@ -168,6 +168,11 @@ class Order extends Model
         return $this->hasMany(OrderItem::class);
     }
 
+    public function serviceWorkOrder()
+    {
+        return $this->hasOne(ServiceWorkOrder::class);
+    }
+
     public function hasProductLines(): bool
     {
         return $this->relationLoaded('items')

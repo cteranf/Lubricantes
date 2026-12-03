@@ -209,6 +209,9 @@ class ServiceOrderLinesTest extends TestCase
         $this->postJson('/api/v1/admin/orders/'.$order->id.'/service-lines/'.$line->id.'/start')->assertForbidden();
         Sanctum::actingAs($admin);
         $this->postJson('/api/v1/admin/orders/'.$order->id.'/service-lines/'.$line->id.'/complete')->assertUnprocessable();
+        $technician = User::factory()->create(['role' => 'service_technician', 'is_active' => true]);
+        $this->approveServiceOrder($order, $admin);
+        $this->authorizeTechnician($admin, $order, $technician);
         $this->postJson('/api/v1/admin/orders/'.$order->id.'/service-lines/'.$line->id.'/start', ['observation' => 'Inicio QA'])->assertOk()
             ->assertJsonPath('execution_status', 'in_progress');
         $this->postJson('/api/v1/admin/orders/'.$order->id.'/service-lines/'.$line->id.'/start')->assertOk();
@@ -257,6 +260,9 @@ class ServiceOrderLinesTest extends TestCase
         $mixed = Order::with('items')->findOrFail($created->json('id'));
         $serviceLine = $mixed->items->firstWhere('line_type', 'service');
         Sanctum::actingAs($admin);
+        $technician = User::factory()->create(['role' => 'service_technician', 'is_active' => true]);
+        $this->approveServiceOrder($mixed, $admin);
+        $this->authorizeTechnician($admin, $mixed, $technician);
         $this->postJson('/api/v1/admin/orders/'.$mixed->id.'/service-lines/'.$serviceLine->id.'/start')->assertOk();
         $this->getJson('/api/v1/admin/orders/'.$mixed->id.'/fulfillment')->assertOk()->assertJsonPath('fulfillment.actions.cancel', false);
         $this->postJson('/api/v1/admin/orders/'.$mixed->id.'/fulfillment/cancel', ['reason' => 'Debe bloquearse'])->assertUnprocessable();
@@ -316,6 +322,9 @@ class ServiceOrderLinesTest extends TestCase
         $admin = User::factory()->create(['role' => 'admin', 'is_active' => true]);
         $order = $this->serviceOnlyOrder($customer, $this->branch(), $this->service('AUDIT-SVC', 'Servicio auditado', '15.00'));
         $event = OrderServiceExecutionEvent::query()->where('order_item_id', $order->items->sole()->id)->sole();
+        $technician = User::factory()->create(['role' => 'service_technician', 'is_active' => true]);
+        $this->approveServiceOrder($order, $admin);
+        $this->authorizeTechnician($admin, $order, $technician);
         Sanctum::actingAs($admin);
         $this->postJson('/api/v1/admin/orders/'.$order->id.'/service-lines/'.$order->items->sole()->id.'/start')->assertOk();
         $event = OrderServiceExecutionEvent::query()->where('order_item_id', $order->items->sole()->id)->orderByDesc('id')->firstOrFail();
@@ -538,6 +547,32 @@ class ServiceOrderLinesTest extends TestCase
     private function service(string $code, string $name, string $price): CatalogService
     {
         return CatalogService::query()->create(['code' => $code, 'normalized_code' => $code, 'name' => $name, 'price' => $price, 'currency' => 'PEN', 'is_active' => true]);
+    }
+
+    private function approveServiceOrder(Order $order, User $admin): void
+    {
+        $confirmedAt = now();
+        PaymentTransaction::forceCreate([
+            'order_id' => $order->id, 'gateway' => 'manual', 'payment_method' => 'transferencia',
+            'transaction_type' => PaymentTransaction::PAYMENT, 'status' => PaymentTransaction::APPROVED,
+            'amount' => $order->total, 'currency' => 'PEN', 'idempotency_key' => 'service-execution-approved-'.$order->id,
+            'approved_scope_key' => PaymentTransaction::approvedScopeKeyForOrder((int) $order->id),
+            'confirmed_by' => $admin->id, 'confirmed_at' => $confirmedAt,
+        ]);
+        $order->forceFill(['payment_status' => 'approved', 'paid_at' => $confirmedAt])->save();
+    }
+
+    private function authorizeTechnician(User $admin, Order $order, User $technician): void
+    {
+        Sanctum::actingAs($admin);
+        $workOrder = $order->serviceWorkOrder()->firstOrFail();
+        $branchId = $workOrder->branch_id;
+        $this->postJson('/api/v1/service-work-orders/branch-assignments', [
+            'branch_id' => $branchId, 'user_id' => $technician->id, 'reason' => 'Autorización de prueba',
+        ])->assertCreated();
+        $this->postJson('/api/v1/service-work-orders/'.$workOrder->id.'/assign', [
+            'branch_id' => $branchId, 'assigned_to' => $technician->id, 'reason' => 'Asignación de prueba',
+        ])->assertOk();
     }
 
     private function writePdfArtifact(string $environmentVariable, string $contents): void

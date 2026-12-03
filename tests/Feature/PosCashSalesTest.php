@@ -16,6 +16,7 @@ use App\Models\PosRegister;
 use App\Models\PosSaleDraft;
 use App\Models\Product;
 use App\Models\ProductPromotion;
+use App\Models\ServiceWorkOrder;
 use App\Models\User;
 use App\Models\Warehouse;
 use App\Models\WarehouseInventory;
@@ -73,6 +74,14 @@ class PosCashSalesTest extends TestCase
         $this->postJson("/api/v1/admin/orders/{$orderId}/service-lines/{$item->id}/start", [])->assertForbidden();
         $admin = User::factory()->create(['role' => 'admin', 'is_active' => true]);
         Sanctum::actingAs($admin);
+        $technician = User::factory()->create(['role' => 'service_technician', 'is_active' => true]);
+        $workOrder = ServiceWorkOrder::query()->where('order_id', $orderId)->sole();
+        $this->postJson('/api/v1/service-work-orders/branch-assignments', [
+            'branch_id' => $workOrder->branch_id, 'user_id' => $technician->id, 'reason' => 'Permiso para prueba POS',
+        ])->assertCreated();
+        $this->postJson('/api/v1/service-work-orders/'.$workOrder->id.'/assign', [
+            'branch_id' => $workOrder->branch_id, 'assigned_to' => $technician->id, 'reason' => 'Asignación para prueba POS',
+        ])->assertOk();
         $this->getJson("/api/v1/admin/orders/{$orderId}/fulfillment")->assertOk()
             ->assertJsonPath('order.items.0.execution_status', OrderServiceExecutionEvent::NOT_STARTED)
             ->assertJsonPath('order.items.0.execution_actions.start', true)

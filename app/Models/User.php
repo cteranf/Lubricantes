@@ -65,6 +65,11 @@ class User extends Authenticatable
         return $this->role === 'billing';
     }
 
+    public function isServiceTechnician(): bool
+    {
+        return $this->role === 'service_technician';
+    }
+
     /**
      * Models created before the pending state migration do not receive the
      * database default in Eloquent's in-memory attributes. Treat that absence
@@ -93,5 +98,15 @@ class User extends Authenticatable
     public function posCashierAssignments()
     {
         return $this->hasMany(PosCashierAssignment::class);
+    }
+
+    public function serviceBranchAssignments()
+    {
+        return $this->hasMany(ServiceBranchAssignment::class);
+    }
+
+    public function assignedServiceWorkOrders()
+    {
+        return $this->hasMany(ServiceWorkOrder::class, 'assigned_to');
     }
 }

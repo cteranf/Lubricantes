@@ -37,7 +37,7 @@ class AuditSanitizer
             }
 
             if ($key === 'role') {
-                if (! is_string($value) || ! in_array($value, ['admin', 'customer', 'treasury', 'billing'], true)) {
+                if (! is_string($value) || ! in_array($value, ['admin', 'customer', 'treasury', 'billing', 'service_technician'], true)) {
                     throw new InvalidArgumentException('El valor de auditoría no es válido.');
                 }
             } elseif ($key === 'is_active') {

@@ -20,6 +20,7 @@ use App\Services\MoneyService;
 use App\Services\OrderTaxCalculationService;
 use App\Services\PaymentSettingService;
 use App\Services\ProductPricingService;
+use App\Services\ServiceWorkOrderService;
 use App\Services\ShippingRateService;
 use App\Support\SalesReceiptRules;
 use Illuminate\Database\QueryException;
@@ -42,6 +43,7 @@ class OrderController extends Controller
         private SalesReceiptRules $receiptRules,
         private OrderTaxCalculationService $taxes,
         private CheckoutTaxQuoteService $taxQuotes,
+        private ServiceWorkOrderService $serviceWorkOrders,
     ) {}
 
     public function index(Request $request)
@@ -539,6 +541,7 @@ class OrderController extends Controller
                     }
                     $orderItems[] = $item;
                 }
+                $this->serviceWorkOrders->ensureForConfirmedOrder($order, $request->user());
                 $productOrderItems = array_values(array_filter($orderItems, fn ($item) => $item->isProductLine()));
                 if ($productOrderItems !== []) {
                     $this->inventory->reserveCheckoutItemsWithLockedContext($productOrderItems, $reservationExpiresAt, $inventoryContext);

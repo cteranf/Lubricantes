@@ -1,6 +1,6 @@
 # Perfiles tributarios y servicios — diseño técnico
 
-**Estado de este diseño y del código al 2026-12-02:** Etapas 1 y 2 implementadas previamente. En `feature/service-order-lines`, la Etapa 3 admite servicios solos y pedidos mixtos, con cotización/snapshots en servidor e inventario solo para productos. El control mínimo de ejecución y cancelación se documenta en §9.2. La Etapa 4 está implementada en la rama de trabajo `feature/pos-service-sales`; la revisión visual/PDF sintética y las pruebas de concurrencia MySQL/InnoDB constan en §9.3. Esta evidencia no significa que la rama esté integrada en `main`.
+**Estado de este diseño y del código al 2026-12-03:** Etapas 1 y 2 están implementadas. En `main` (`a81896073a8aaa59a279a87f24d9736102bd13c4`), la Etapa 3 admite servicios en checkout web y la Etapa 4 admite ventas POS/proformas de productos y servicios; sus límites y evidencias fechadas están en §9.1–§9.3. La Etapa 5 está implementada en `feature/service-work-orders`, todavía no integrada en `main`; conserva `OrderServiceExecutionEvent` como única fuente de ejecución. La implementación y su evidencia actual están en §7 y §9.4.
 **Fuentes SUNAT consultadas:** 2026-12-01.
 **Modelo:** una instalación representa un negocio vendedor. No se propone multitenencia.
 
@@ -150,7 +150,7 @@ Materiales deben tener una sola vía de consumo:
 
 Una venta solo de servicios se registra con `delivery_type=pickup` como **recojo comercial** para conservar el contrato del pedido, sin crear reserva ni picking. Su ejecución permanece pendiente fuera del flujo de entrega. En pedidos mixtos se mantiene la entrega/recojo del pedido para bienes; no afirma que el servicio se haya ejecutado. El detalle/seguimiento identifica las líneas y este estado separado. Los filtros y KPI operativos de preparación excluyen pedidos únicamente de servicios.
 
-Pedidos de cliente, seguimiento, listado y detalle administrativo, Recursos de Facturación y PDFs comerciales deben proyectar nombre/código de snapshots y no convertir una línea de servicio en producto. Pagos y refunds conservan sus servicios; los caminos de inventario operan únicamente sobre productos. Se permite solicitud comercial de boleta/factura en el checkout, pero `ElectronicDocumentService` rechaza preparar documentos cuando hay líneas de servicio, antes de crear un borrador fiscal. En la rama `feature/pos-service-sales`, POS/proformas también admiten servicios según §9.3; emisión fiscal de líneas de servicio continúa bloqueada.
+Pedidos de cliente, seguimiento, listado y detalle administrativo, Recursos de Facturación y PDFs comerciales deben proyectar nombre/código de snapshots y no convertir una línea de servicio en producto. Pagos y refunds conservan sus servicios; los caminos de inventario operan únicamente sobre productos. Se permite solicitud comercial de boleta/factura en el checkout, pero `ElectronicDocumentService` rechaza preparar documentos cuando hay líneas de servicio, antes de crear un borrador fiscal. En `main` (Etapa 4, §9.3), POS/proformas también admiten servicios; emisión fiscal de líneas de servicio continúa bloqueada.
 
 La Etapa 3 no incluye trabajo ejecutado, materiales, paquetes, gratuidades ni descuentos/promociones de servicios. La constancia de pago continúa requiriendo aprobación financiera verificable; pagar un servicio no cambia su ejecución pendiente.
 
@@ -158,11 +158,82 @@ La migración `database/migrations/2026_12_01_110000_add_service_lines_to_order_
 
 El checkout no confía en precio/total/clasificación del cliente y rechaza líneas con referencias ausentes, duplicadas, incompatibles o servicios inactivos. Los IDs de servicio se consultan con bloqueo durante la creación del pedido. Al cotizar se usa precio positivo vigente de catálogo; los productos conservan `ProductPricingService` y promociones. El frontend ofrece búsqueda de servicios activos en carrito; servicio solo fuerza recojo comercial en checkout. Ninguna de estas acciones altera inventario.
 
-En la base anterior a la Etapa 4, POS/proformas eran product-only. En `feature/pos-service-sales`, `PosSaleService` cotiza y conserva snapshots de productos/servicios y las proformas consultan esos snapshots. La emisión electrónica de servicios continúa bloqueada; el documento debe explicar el bloqueo y no generar XML fiscal incompleto. Los PDFs comerciales se basan en snapshots; no tienen serie ni carácter tributario.
+Antes de la Etapa 4, POS/proformas eran solo para productos. En `main`, `PosSaleService` cotiza y conserva snapshots de productos/servicios y las proformas consultan esos snapshots. La emisión electrónica de servicios continúa bloqueada; el documento debe explicar el bloqueo y no generar XML fiscal incompleto. Los PDFs comerciales se basan en snapshots; no tienen serie ni carácter tributario.
 
-## 7. Orden de trabajo
+## 7. Etapa 5 — órdenes de trabajo (implementada en `feature/service-work-orders`)
 
-Nueva entidad ligada a pedido y líneas de servicio, no un estado de pago/entrega: responsable autorizado, sede, vehículo opcional como snapshot mínimo, estados de ejecución y eventos auditables. Propuesta inicial de estados pending, assigned, in_progress, completed, canceled requiere aprobación del flujo operativo. Las transiciones verifican permiso/sede en backend. Completar trabajo no marca pago, y pagar no completa trabajo. Materiales internos enlazan a movimiento idempotente. Fuera de alcance: planillas, comisiones, agenda avanzada y turnos.
+### 7.1 Contrato de una orden
+
+- Aquí, venta confirmada significa que la transacción persistió el pedido y sus líneas; no implica que el pago esté aprobado. La venta web o POS crea una orden de trabajo dentro de esa misma transacción cuando contiene líneas `service`. La entidad representa organización y asignación; **no copia ni sustituye** las líneas del pedido, su cotización ni sus estados de ejecución.
+- Existe una orden por pedido, con unicidad de `order_id`; sus líneas se obtienen de `orders.items` donde `line_type=service`. No hay una tabla pivote. Un pedido solo de productos no genera orden de trabajo.
+- Una proforma y un borrador POS no son pedidos confirmados: no generan órdenes de trabajo. Recuperar una venta POS confirmada sí devuelve/asegura la misma orden, sin crear otra.
+- Idempotencia: `ensureForConfirmedOrder(order)` vuelve a comprobar, bajo el lock del pedido, si existe la orden. Un índice `UNIQUE(order_id)` es la última defensa ante concurrencia. Si falla la transacción de la venta, se revierten pedido, líneas, eventos iniciales y orden juntos. La creación automática se registra como evento del sistema; el detalle del técnico no expone al comprador como actor creador.
+- Las líneas de servicio confirmadas guardan su estado inicial en `OrderServiceExecutionEvent` mediante el flujo existente. La orden de trabajo no tiene `status`, `execution_status` ni eventos paralelos que repliquen `not_started/in_progress/completed/cancelled/unknown`.
+
+### 7.2 Avance, agrupación y cantidades
+
+- `OrderServiceExecutionService` sigue siendo la única autoridad de las transiciones. El controlador de órdenes de trabajo puede dirigir una acción a una `order_item_id`, pero llama al mismo servicio, conserva la transacción, el lock de `orders` primero, la validación de pertenencia al pedido y el append-only/idempotency key actual.
+- El avance visible de la orden se deriva al consultar sus líneas: mostrar estados por servicio y una síntesis calculada para filtros/resumen. No persistir un segundo estado agregado. Los resultados mixtos se presentan como distribución de líneas (por ejemplo, 1 pendiente / 1 en curso), no como un nuevo estado de negocio persistido.
+- Cada `OrderItem` de servicio conserva su cantidad. En esta propuesta toda la cantidad de una línea se inicia y completa como una unidad lógica; varias líneas de servicio del pedido avanzan independientemente. No se crean ejecuciones, eventos ni consumos por unidad. **No habrá cumplimiento parcial de una línea** en la primera entrega; si el negocio necesita iniciar/completar solo algunas unidades, habrá que dividir explícitamente la línea o diseñar una granularidad por unidad antes de implementarlo.
+- Pagar, recoger productos o completar trabajo no cambia las otras dimensiones. La asignación y edición de datos de la orden de trabajo no toca `payment_status`, caja, inventario, reservas, picking, delivery ni PDFs comerciales.
+
+### 7.3 Pago y comienzo del trabajo
+
+- La creación de la orden de trabajo solo organiza una venta persistida; no autoriza a comenzar. La pantalla muestra el pedido como pendiente de pago cuando no existe aprobación financiera.
+- `start` y `complete` requieren `payment_status=approved`, `paid_at` y transacciones `PAYMENT/APPROVED` cuya suma en unidades monetarias menores sea exactamente igual a `orders.total`. Una transacción de refund bloquea la ejecución. La comprobación se repite en el servicio, bajo el lock del pedido; estado aprobado sin transacción verificable, voucher, abono en revisión, pago parcial, crédito y contraentrega aún no cobrada no habilitan inicio.
+- El detalle calcula `execution_ready` con el mismo total aprobado verificable más sede activa, responsable técnico activo y autorización de sede. La interfaz es informativa; el endpoint vuelve a validar todo. No hay elegibilidad de anticipo ni inicio previo al pago completo.
+- Completar una ejecución ya iniciada describe trabajo físico y no genera/cambia pagos. No debe mostrarse como comprobante, cobro ni documento fiscal.
+
+### 7.4 Sede, responsable y autorización
+
+- `branch_id` se resuelve para POS desde `pos_register.warehouse.branch_id` y para pedidos web de recojo desde `pickup_branch_id`. Para pedidos de envío sin sede de recojo queda nulo y administración la selecciona. No derivar sede desde una dirección de envío ni inferirla del almacén de despacho.
+- Un pedido mixto con envío a domicilio puede carecer de sede de servicio. En ese caso la orden se crea en una bandeja central sin asignar (`branch_id` y responsable nulos); una persona administradora activa selecciona la sede autorizada antes de asignar o iniciar. Hasta entonces no es visible para personal de sede ni iniciable. Si en una misma venta los servicios deben ejecutarse en sedes distintas, el modelo propuesto de una orden por pedido no basta y hace falta decisión/diseño de órdenes por sede.
+- Permisos implementados: administración activa consulta y gestiona globalmente, enruta sede, asigna/reasigna y ve auditoría. El rol explícito `service_technician` más su autorización activa por sede habilita la bandeja del técnico; no se hereda de Tesorería, Facturación, cajero POS ni cliente. Su bandeja y detalle solo muestran órdenes actualmente asignadas a él en sedes autorizadas. Las rutas validan rol, actividad, pertenencia de línea, sede, asignación y estado en backend; los intentos sobre órdenes no autorizadas reciben 404.
+- La asignación del responsable debe pertenecer a la misma sede. Revocar la asignación de sede elimina acceso futuro y bloquea nuevas acciones; no borra órdenes ni historial. Una orden en curso debe conservar responsable histórico y requerir reasignación administrativa antes de continuar.
+- El rol `service_technician` está disponible en administración de usuarios. Se fuerza `can_deliver=false`; esta cuenta no recibe facultades de reparto ni POS. La asignación de sede se concede, reactiva o revoca por administración y cada cambio queda en historial append-only.
+
+### 7.5 Vehículo y datos operativos implementados
+
+- Vehículo opcional como snapshot de esta visita, sin crear un catálogo/global de vehículos: placa opcional en mayúsculas normalizadas, kilometraje opcional como entero no negativo y observaciones acotadas a 2.000 caracteres. La ausencia de vehículo/placa es válida para servicios que no lo requieren.
+- No copiar datos del vehículo desde texto libre de checkout ni enriquecerlos desde terceros. No usar placa como identidad de cliente. Guardar solo los datos necesarios para la operación y mostrarlos según permiso de sede.
+- Sede, responsable, vehículo, kilometraje y observaciones pueden corregirse antes del inicio. Después del primer inicio, las ediciones operativas requieren autorización y una entrada append-only de auditoría que identifique actor, fecha y campos modificados. Esa auditoría registra metadatos; nunca el estado de ejecución.
+
+### 7.6 Bandeja, detalle e historial
+
+- La API protegida pagina en servidor con 25 filas por defecto y máximo 100; filtra por sede, responsable, estado derivado y canal `web/pos`. Busca ID/número de pedido, nombre/código snapshot del servicio, responsable y placa; ordena por actualización/ID. No incluye filtro de fecha ni de elegibilidad de pago en esta entrega. No carga la tabla completa ni filtra filas en Vue.
+- Administración ve la bandeja global y pendientes de enrutar; el técnico ve órdenes asignadas a su usuario dentro de sedes activas autorizadas. El detalle contiene pedido/canal/total, líneas snapshot de servicios con cantidades y precio, historial de `OrderServiceExecutionEvent` (actor, hora, observación), responsable/sede/vehículo y estado de elegibilidad. Las notas y auditorías administrativas solo se devuelven a administración. No expone comprador, contacto, `payment_data`, referencias bancarias ni snapshots de pago privados.
+- Incluir estados vacíos, filtros, paginación, errores de autorización/conflicto y acciones deshabilitadas por razones explícitas: falta pago completo, orden sin sede/responsable, estado `unknown`, cancelación o ejecución ya finalizada.
+
+### 7.7 Cancelación, refund e históricos
+
+- La orden de trabajo no tiene acción independiente de cancelar. La cancelación sigue perteneciendo al pedido y a las validaciones existentes: solo servicios pueden cancelarse si todas las líneas están conocidas y `not_started`; pedidos mixtos aplican además sus protecciones de producto. Inicio y cancelación se excluyen con el lock de `orders` y `OrderServiceExecutionService` registra `cancelled` en las mismas líneas.
+- Refund continúa siendo una decisión separada de Tesorería. Solo se ofrece tras cancelación válida y con el contrato financiero actual; la orden de trabajo no aprueba, solicita ni registra una devolución. No se alteran reglas de abonos en revisión ni se afirma una devolución bancaria.
+- Las líneas históricas sin eventos permanecen `unknown`. La migración no las convierte en `not_started`, no crea órdenes históricas ni asume que no se ejecutaron. `unknown` no se puede iniciar, completar ni cancelar/refundear hasta revisión explícita conforme a la política existente.
+- La creación manual de una orden para una venta anterior no se recomienda en el primer corte. Si el negocio la exige, debe ser explícita, auditable, solo para líneas con evidencia conocida y sin reescribir eventos históricos.
+
+**Fuera de alcance de esta etapa:** materiales/consumos, agenda, turnos, comisiones, planillas, paquetes, descuentos/gratuidades, trabajos por unidad parcial y emisión fiscal de servicios. La orden no altera pagos, caja, inventario ni reservas.
+
+### 7.8 Esquema y transición implementados
+
+1. `service_branch_assignments`: `branch_id`, `user_id`, activa/revocada, actor/fechas; unicidad de la pareja y sin borrado físico. Es el vínculo explícito de capacidad operativa por sede. `service_branch_assignment_events` conserva concesiones, reactivaciones y revocaciones.
+2. `service_work_orders`: `id`, `order_id` único y FK restrictiva, `branch_id` nullable durante enrutamiento, responsable nullable, placa/marca/modelo/kilometraje/notas internas, creador opcional, timestamps e índices por sede/responsable/creación. No tiene columna de estado ni subtotal/precio duplicado.
+3. `service_work_order_audits`: orden, actor, tipo de cambio, datos mínimos antes/después y fecha; append-only, protegido contra actualización/borrado. Los eventos de ejecución continúan exclusivamente en `order_service_execution_events`.
+
+No backfill ni migración de datos de ventas. Las nuevas ventas confirmadas con servicios crean su orden en la transacción de confirmación; los pedidos previos conservan solo los eventos que realmente tengan. Rollback debe bloquearse si hay órdenes/auditoría, para no perder historia, y preservar los pedidos/líneas. En SQLite/MySQL, probar FKs, unicidad e índices; no se alteran las tablas de pagos, caja ni inventario.
+
+### 7.9 Pruebas y aceptación de Etapa 5
+
+- Contratos automatizados actuales y resultados de la ejecución se registran en §9.4. Las validaciones de esta sección describen criterios, no sustituyen la evidencia por entorno.
+
+### Decisiones aprobadas para esta etapa
+
+- Pago completo con transacciones aprobadas verificables; no anticipos, crédito ni inicio previo al pago.
+- Una orden, una sede y una persona responsable por pedido. Cada línea avanza por separado, pero la cantidad de una línea es indivisible.
+- Capacidad explícita `service_technician` y autorización revocable por sede. Administración gestiona; un técnico no obtiene acceso general ni acceso a PDFs/pagos del cliente.
+- Para una venta sin sede de recojo, administración elige la sede; no se infiere desde el almacén de despacho.
+- Reasignaciones quedan auditadas y no se cambia la sede luego del primer inicio.
+
+No bloquea esta entrega ninguna decisión pendiente. Asignar responsables distintos por línea/sede y completar cantidades parcialmente siguen fuera de alcance.
 
 ## 8. Modalidades comerciales y bloqueos
 
@@ -182,9 +253,9 @@ Pendientes tributarios de emisión: servicios gratis/cortesías/garantía, paque
 | 0 Política | Aprobación del contador y negocio de actividad, régimen, servicios, materiales, descuentos/gratuidad y perfil faltante. | Ninguna. Matriz por caso y bloqueos explícitos. |
 | 1 Perfil | **Implementada en `feature/business-tax-profiles`:** declaración/versionado del régimen, vigencia, historial, permisos y auditoría. No conecta el régimen con readiness ni ventas. | Control singleton y eventos append-only de perfil. Sin columnas en orders en esta etapa. Pruebas SQLite y concurrencia MySQL/InnoDB indicadas en §4.6; revisión visual QA parcial a ~700 px, con escritorio ancho y teléfono pendientes por limitación de viewport. |
 | 2 Catálogo | **Implementada en `feature/service-catalog`:** gestión administrativa paginada, búsqueda, filtro de estado y clasificación declarativa opcional. No implica aprobación fiscal. | Tabla `services`, unicidad de código normalizado e índices. Sin stock/reservas ni vínculos a ventas. |
-| 3 Líneas/cotización | **Implementada y validada en `feature/service-order-lines`:** tipo producto/servicio, checkout web, cotización/snapshots, seguimiento y proyección administrativa; POS/proformas y emisión fiscal de servicios bloqueados. | Ver resultados de pruebas y QA visual en §9.1. La revisión visual de escritorio completo y teléfono queda pendiente por falta de control de viewport en la sesión disponible. |
-| 4 POS/proformas | **Implementada en `feature/pos-service-sales`; ver §9.3.** Confirmación MySQL/InnoDB y revisión visual de viewport siguen pendientes. | Completar regresión MySQL aislada, pruebas de concurrencia y revisión visual escritorio/teléfono; no se presume integrada en main. |
-| 5 Orden de trabajo | Responsable, vehículo opcional, estados y auditoría. | Tablas work orders/events/consumos si se aprueba. Permisos por sede, transiciones, no acoplar pago, material una sola vez. |
+| 3 Líneas/cotización | **Implementada en `main`:** tipo producto/servicio, checkout web, cotización/snapshots, seguimiento y proyección administrativa; POS/proformas y emisión fiscal de servicios bloqueados en esa etapa. | Ver resultados de pruebas y QA visual en §9.1. La revisión visual de escritorio completo y teléfono quedó pendiente en el cierre de esa etapa. |
+| 4 POS/proformas | **Implementada en `main` (integración `a81896073a8aaa59a279a87f24d9736102bd13c4`); ver §9.3.** | La clase MySQL/InnoDB aprobó 6 tests/177 assertions; la evidencia visual y sus límites están fechados en §9.3. |
+| 5 Órdenes de trabajo | **Implementada en `feature/service-work-orders`; ver §9.4.** Un pedido, una sede/responsable, rol `service_technician`, pago total verificable y eventos de ejecución existentes. | Migración dedicada con unicidad, FKs y auditoría; sin backfill. Ver pruebas y pendiente MySQL en §9.4. |
 | 6 Documentos | PDF comercial generalizado y readiness electrónico por snapshots/clasificación. | PDFs históricos, roles/privacidad, pagos aprobados, perfil/régimen y bloqueos; emisión técnica continúa separada y debe admitir servicios mediante alcance explícito. |
 
 Regresiones transversales: checkout, ofertas, reservas/inventario, POS/caja, pagos/Tesorería, proformas, PDFs, snapshots y permisos. Usar SQLite aislado para lógica compatible y MySQL/InnoDB desechable con conexión efectiva verificada para locks, constraints y concurrencia. No ejecutar migraciones en base normal.
@@ -253,9 +324,9 @@ El estado al cierre de Etapa 3 anterior era que cancelar servicios y luego solic
 
 **Fuera de alcance:** transición operativa de servicios hacia trabajo físico por técnicos, asignaciones, órdenes de trabajo, materiales, cambios de reglas de pago/refund y emisión electrónica.
 
-## 9.3 Etapa 4 — servicios en POS y proformas (`feature/pos-service-sales`)
+## 9.3 Etapa 4 — servicios en POS y proformas (integrada en `main`)
 
-**Implementado en esta rama:**
+**Implementado en `main` (commit `a81896073a8aaa59a279a87f24d9736102bd13c4`):**
 
 - El listado POS reutiliza la ruta actual de búsqueda y devuelve productos y servicios activos tipados. Productos se buscan con sus identificadores existentes y servicios por nombre o código. El frontend conserva `line_type` y una clave de línea distinta por tipo; los payloads antiguos de borradores con solo `product_id` siguen interpretándose como productos.
 - La cotización POS relee precios y clasificación tributaria en el servidor. Promociones solo se aplican a productos. Un servicio desactivado o una cotización que cambió requiere actualizar/revisar la cotización aceptada antes del cobro. No se aceptan descuentos manuales ni servicios con precio cero.
@@ -271,6 +342,45 @@ El estado al cierre de Etapa 3 anterior era que cancelar servicios y luego solic
 **QA MySQL/InnoDB (02/12/2026):** Laravel verificó el esquema desechable `lubristore_pos_services_20261202_test`, MySQL 8.4.3 e InnoDB; la base estaba vacía antes de migrar. Una configuración PHPUnit temporal aislada evitó `phpunit.mysql.xml`, que apunta a `lubristore_remote_payments_test`. La clase completa `MySqlPosCashSalesConcurrencyTest` aprobó: 6 tests, 177 assertions. Con conexiones independientes, la prueba confirmó doble confirmación de servicio sin duplicar pedido/pago/caja y sin inventario, ejecución `not_started`; venta mixta serializada frente al cierre, incluida íntegramente en efectivo esperado; POS mixto frente a checkout web por la última unidad sin sobreventa ni reserva duplicada; y recuperación de la venta tras cerrar caja sin duplicados. El test de rollback/reaplicación retira primero la migración de proformas con FK a `pos_sale_drafts`, luego la migración POS y reaplica ambas. Una corrida inicial detectó ese defecto de orden en el test; la clase completa pasó después de corregirlo, sin cambios productivos.
 
 **QA visual y documentos (01/12/2026):** en `http://127.0.0.1:8026/pos`, Laravel confirmó la conexión a una SQLite QA aislada y switches de facturación/SUNAT Beta apagados. En escritorio y 390×844 se revisaron búsqueda, venta solo de servicios, mezcla con producto promocionado, cotización, vuelto, confirmación y estado `not_started`. Las ventas sintéticas #1 y #3 (solo servicio) quedaron pagadas por S/ 35 cada una; la #1 recibió S/ 40 y dio S/ 5 de vuelto, la #3 fue exacta. La venta #2 (producto promocionado + servicio) quedó pagada por S/ 135, efectivo S/ 140, vuelto S/ 5. La base muestra un pago y un movimiento de caja por pedido; los eventos de servicio quedaron `not_started`. En el producto, físico y `products.stock` bajaron de 5 a 4, reserva permaneció en 1, y hubo un movimiento POS de inventario; las ventas solo de servicios no generaron movimientos de inventario. Se generaron y renderizaron proformas para ambos tipos de venta en A4/80 mm/58 mm: una página por formato, nombres/acento legibles, precio regular S/ 109 y promocional S/ 100, total mixto S/ 135, aviso comercial y condiciones visibles, sin recortes. También se renderizaron el resumen y la constancia privados del pedido #1, con pago completo y saldo cero. La venta sintética #3 confirmó además que la pantalla cambia inmediatamente a venta confirmada y ofrece iniciar otra venta. La compatibilidad con impresoras físicas no se probó.
+
+## 9.4 Implementación y cierre QA de Etapa 5 — `feature/service-work-orders` (2026-12-03)
+
+### Implementado
+
+- Una orden de trabajo por pedido confirmado que contenga servicios, creada dentro de la transacción de checkout web o confirmación POS. No se crea para productos solos, borradores, proformas ni pedidos históricos por backfill. La restricción `UNIQUE(order_id)` y el lock del pedido sostienen la idempotencia.
+- Migración `2026_12_02_130000_create_service_work_orders_tables.php`: asignaciones por sede, eventos de asignación, órdenes y auditorías append-only con FKs e índices. El rollback se niega si existen asignaciones, órdenes o eventos que perderían historial.
+- Administración activa enruta, asigna/reasigna, edita datos operativos, consulta globalmente e inspecciona auditoría. El rol explícito `service_technician` tiene que estar activo y contar con asignación activa a la misma sede; su bandeja/detalle queda limitada a sus trabajos asignados. El rol no tiene permiso de reparto (`can_deliver=false`).
+- Inicio y finalización llaman al `OrderServiceExecutionService` compartido. El backend requiere pago completo verificable (estado, timestamp y suma exacta de transacciones aprobadas sin refund) y asignación vigente. El estado por línea sigue únicamente en `OrderServiceExecutionEvent`; pago, entrega o la orden no infieren ejecución.
+- La bandeja usa paginación del servidor, búsqueda por pedido/servicio snapshot/técnico/placa y filtros de sede, responsable, canal y estado derivado. La interfaz está integrada al menú administrativo para administración y técnicos.
+- Las rutas de asignar/iniciar mantienen el orden `orders` primero. La comprobación de si alguna línea inició es una lectura bloqueante/current read; esto evita que MySQL `REPEATABLE READ` use un snapshot previo mientras una reasignación espera el lock del pedido.
+- La asignación, datos del vehículo y ejecución no escriben pagos, caja, inventario, reservas ni movimientos. Las cancelaciones y refunds siguen usando los servicios y protecciones existentes.
+
+### Validaciones ejecutadas en este cierre
+
+- `ServiceWorkOrdersTest`: 3 tests, 56 assertions; permisos, creación, pago verificable, asignación, ejecución, privacidad, auditoría, rollback protegido y ausencia de efectos de inventario.
+- `ServiceWorkOrdersFrontendTest`: 1 test, 14 assertions; rutas, menú y contrato frontend.
+- Regresiones de frontend existentes: `AdminUsersFrontendTest` (1/44), `AdminSidebarFrontendTest` (2/72) y `PosCashSalesFrontendTest` (10/81) aprobaron tras actualizar expectativas para el rol técnico explícito y su navegación limitada.
+- `ServiceOrderLinesTest`: 10 tests, 191 assertions; checkout, cancelación/refund y compatibilidad de líneas de servicio.
+- `PosCashSalesTest`: 11 tests, 217 assertions; integración POS y disponibilidad de acciones de ejecución.
+- La clase de concurrencia completa `MySqlServiceOrderLinesConcurrencyTest`: 4 tests, 97 assertions en Laravel contra `lubristore_service_order_lines_20261201_test`, MySQL 8.4.3/InnoDB. Usa conexiones independientes y cubre creación repetida, inicio/cancelación, inicio/reasignación y cancelación/aprobación de pago. La carrera inicio/reasignación detectó primero un snapshot obsoleto; tras cambiar a current read, la prueba focalizada aprobó con 24 assertions y la clase completa aprobó. El fixture de asignación inicial también registra su auditoría esperada.
+- Las pruebas SQLite usaron la configuración PHPUnit por defecto con `:memory:`. PHP 8.5.13 imprimió una advertencia de inicio existente: el cargador de `php_zip.dll` fue bloqueado por Control de aplicaciones; no impidió las suites ejecutadas.
+
+**Cierre QA adicional (2026-12-03):**
+
+- La migración `2026_12_02_130000_create_service_work_orders_tables` se aplicó en la base desechable `lubristore_service_work_orders_20261203_a1_test`, verificada desde Laravel como MySQL 8.4.3/InnoDB. El rollback sin registros dependientes retiró únicamente sus cuatro tablas y conservó las tablas históricas `orders` y `order_service_execution_events`; después se reaplicó la migración.
+- Con una asignación y eventos sintéticos presentes, el rollback lanzó la protección esperada (`Cannot roll back service work order history while audit events exist`). La conexión posterior confirmó que la migración seguía registrada, las cuatro tablas seguían completas y los registros de asignación/auditoría continuaban presentes. No se perdió evidencia ni se retiró parcialmente el esquema. La base QA queda conservada; no se ejecutó rollback sobre la base normal.
+- `ServiceWorkOrdersTest`: 4 tests, 80 assertions; incluye revocación, cuenta técnica desactivada, denegación de la ruta administrativa antigua al técnico y lectura/ejecución administrativa de un pedido histórico sin orden de trabajo. También verifica que el detalle técnico no incluya notas internas, auditorías, precios, subtotales ni información financiera.
+- `ServiceWorkOrdersFrontendTest`: 1 test, 14 assertions. `vendor/bin/pint --test` pasó para los dos PHP modificados en este cierre; `php -l` pasó para ambos. `npm run build` pasó; quedaron los avisos existentes de `caniuse-lite` desactualizado y chunk grande. `git diff --check` pasó.
+- La revisión visual no se pudo completar. Para este intento se preparó una SQLite nueva, se verificó desde Laravel el archivo efectivo y los switches `electronic_invoicing.enabled` y `electronic_invoicing.receipt_beta.enabled` apagados, y se sembraron solo cuentas, pedidos, servicios y órdenes de trabajo sintéticos. La URL nueva y explícita fue `http://127.0.0.1:8041/login`; el servidor informó que inició, pero la petición HTTP expiró y el navegador devolvió `net::ERR_CONNECTION_TIMED_OUT`. El proceso QA se detuvo. No se usó ni se interactuó con la pestaña preexistente `127.0.0.1:8026`. No se afirma una inspección visual.
+
+### Pendientes y límites de verificación
+
+- Falta la revisión visual en 1280×900 y 390×844: bandeja, filtros, detalle, sede/responsable, vehículo, observaciones e historial; vista técnica restringida a trabajos propios; bloqueo de pedido no pagado y ejecución por línea tras pago; reasignación y confirmaciones; cancelación de diálogos sin perder datos; y accesibilidad/desbordamientos. El intento QA identificable expiró en `127.0.0.1:8041`; no se usó la pestaña preexistente `127.0.0.1:8026`.
+- El rollback/reaplicación sin registros y el bloqueo de rollback con historial ya se comprobaron en el cierre QA adicional descrito arriba; sus resultados reemplazan el pendiente histórico de la ejecución inicial.
+- Los casos de servicios históricos `unknown`, cancelación/refund y conciliación conservan cobertura de `ServiceOrderLinesTest`; esta fase no cambia las reglas de cancelación ni financieras. No se afirma una validación separada para cada modalidad de refund desde el nuevo módulo.
+- No se prueba una instalación/despliegue ni se integra esta rama en `main`. No se ejecutaron migraciones en la base normal ni llamadas externas.
+
+Revisión manual pendiente sugerida: iniciar una instancia QA nueva con SQLite desechable y switches SUNAT apagados; comprobar primero la conexión efectiva desde Laravel y que el servidor responda HTTP antes de abrirlo. Abrir `/admin/service-work-orders` como administración activa y como técnico asignado; revisar listado, filtros, detalle, historial, reasignación con motivo, datos de vehículo, bloqueo antes del pago completo y acciones por línea. Repetir a 1280×900 y 390×844 y verificar que un técnico no acceda a trabajos ajenos modificando la URL.
 
 ## 10. Decisiones de fases posteriores (no bloquean etapa 1)
 

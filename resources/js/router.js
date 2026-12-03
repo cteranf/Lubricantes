@@ -77,6 +77,7 @@ const routes = [
     { path: '/admin/news', component: () => import('@/views/admin/News.vue'), meta: { requiresAdmin: true } },
     { path: '/admin/sliders', component: AdminSliders, meta: { requiresAdmin: true } },
     { path: '/admin/orders', component: () => import('@/views/admin/Orders.vue'), meta: { requiresAdmin: true } },
+    { path: '/admin/service-work-orders', name: 'service-work-orders', component: () => import('@/views/admin/ServiceWorkOrders.vue'), meta: { requiresServiceWorkOrders: true } },
     { path: '/admin/delivery-drivers', component: () => import('@/views/admin/DeliveryDrivers.vue'), meta: { requiresAdmin: true } },
     { path: '/admin/delivery-vehicles', component: () => import('@/views/admin/DeliveryVehicles.vue'), meta: { requiresAdmin: true } },
     { path: '/admin/payment-settings', component: () => import('@/views/admin/PaymentSettings.vue'), meta: { requiresAdmin: true } },
@@ -116,6 +117,10 @@ router.beforeEach(async (to, from, next) => {
 
     if (to.meta.requiresAuth && !authStore.isAuthenticated) {
         next({ path: '/login', query: { redirect: to.fullPath } });
+    } else if (to.meta.requiresServiceWorkOrders) {
+        if (!authStore.isAuthenticated) next({ path: '/login', query: { redirect: to.fullPath } });
+        else if (!authStore.isAdmin && authStore.user?.role !== 'service_technician') next('/');
+        else next();
     } else if (to.meta.requiresAdmin) {
         if (!authStore.isAuthenticated) {
             next({ path: '/login', query: { redirect: to.fullPath } });

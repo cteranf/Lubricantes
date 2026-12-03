@@ -63,6 +63,7 @@ use App\Http\Controllers\Api\V1\ProductController;
 use App\Http\Controllers\Api\V1\ProductReviewController;
 use App\Http\Controllers\Api\V1\ProfileController;
 use App\Http\Controllers\Api\V1\PublicServiceCatalogController;
+use App\Http\Controllers\Api\V1\ServiceWorkOrderController;
 use App\Http\Controllers\Api\V1\SliderController;
 use App\Http\Controllers\Api\V1\TreasuryPaymentRefundController;
 use App\Http\Controllers\Api\V1\TreasuryPaymentRefundReadController;
@@ -355,6 +356,18 @@ Route::prefix('v1')->group(function () {
             Route::post('/treasury/receiving-accounts/{account}/qr', [AdminPaymentReceivingAccountController::class, 'replaceQr'])->name('treasury.receiving-accounts.qr.replace');
             Route::get('/treasury/receiving-accounts/{account}/qr', [AdminPaymentReceivingAccountController::class, 'qr'])->name('treasury.receiving-accounts.qr.show');
             Route::apiResource('news', App\Http\Controllers\Api\V1\Admin\NewsController::class)->only(['index', 'store', 'update', 'destroy']);
+        });
+
+        Route::prefix('service-work-orders')->as('service-work-orders.')->group(function () {
+            Route::get('/', [ServiceWorkOrderController::class, 'index'])->name('index');
+            Route::get('/options', [ServiceWorkOrderController::class, 'options'])->name('options');
+            Route::post('/branch-assignments', [ServiceWorkOrderController::class, 'grant'])->name('branch-assignments.store');
+            Route::patch('/branch-assignments/{assignment}/revoke', [ServiceWorkOrderController::class, 'revoke'])->name('branch-assignments.revoke');
+            Route::get('/{workOrder}', [ServiceWorkOrderController::class, 'show'])->whereNumber('workOrder')->name('show');
+            Route::post('/{workOrder}/assign', [ServiceWorkOrderController::class, 'assign'])->whereNumber('workOrder')->name('assign');
+            Route::put('/{workOrder}/details', [ServiceWorkOrderController::class, 'updateDetails'])->whereNumber('workOrder')->name('details.update');
+            Route::post('/orders/{order}/lines/{orderItem}/start', [ServiceWorkOrderController::class, 'start'])->name('lines.start');
+            Route::post('/orders/{order}/lines/{orderItem}/complete', [ServiceWorkOrderController::class, 'complete'])->name('lines.complete');
         });
 
         Route::middleware('pos_cashier')->prefix('pos')->as('pos.')->group(function () {

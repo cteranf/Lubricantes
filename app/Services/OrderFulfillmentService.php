@@ -298,6 +298,8 @@ class OrderFulfillmentService
     public function present(Order $order): array
     {
         $order->load(['user', 'items.product.images', 'items.service:id,code,name', 'items.warehouse', 'items.reservation', 'items.serviceExecutionEvents.actor:id,name', 'paymentSubmission:payment_submissions.id,payment_submissions.order_id,payment_submissions.status', 'paymentSubmissions:id,order_id,status', 'preparedBy:id,name', 'readyBy:id,name', 'deliveredBy:id,name', 'fulfillmentHistory.user:id,name', 'delivery:id,order_id,status']);
+        $hasServiceLines = $order->items->contains(fn (OrderItem $item): bool => $item->isServiceLine());
+        $order->setAttribute('service_execution_available', $hasServiceLines && $this->serviceExecution->canAdminExecuteOrder($order));
         $serviceOnly = $order->isServiceOnly();
         $state = $order->effectiveFulfillmentStatus();
         $legacy = ! $this->inventory->orderUsesReservationFlow($order);

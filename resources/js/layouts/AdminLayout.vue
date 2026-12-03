@@ -85,7 +85,7 @@
 
         <div class="flex min-w-0 flex-1 flex-col overflow-hidden">
             <header class="flex min-h-16 items-center justify-between border-b border-slate-200 bg-white px-4 shadow-sm lg:hidden">
-                <span class="font-black text-slate-900">Panel administrativo</span>
+                <span class="font-black text-slate-900">{{ isServiceTechnician ? 'Órdenes de trabajo' : 'Panel administrativo' }}</span>
                 <button ref="menuButton" type="button" class="flex h-11 w-11 items-center justify-center rounded-xl text-slate-700 hover:bg-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-700" :aria-expanded="mobileOpen" aria-controls="admin-navigation" aria-label="Abrir menú administrativo" @click="openMobileMenu"><i class="pi pi-bars" aria-hidden="true"></i></button>
             </header>
             <main class="admin-main flex-1 overflow-x-hidden overflow-y-auto bg-slate-100 p-4 sm:p-6"><slot /></main>
@@ -120,6 +120,7 @@ const dashboardNavigation = [
 const adminNavigationGroups = [
     { id: 'sales', label: 'Ventas', icon: 'pi pi-shopping-cart', children: [
         { label: 'Pedidos', to: '/admin/orders', icon: 'pi pi-shopping-cart' },
+        { label: 'Órdenes de trabajo', to: '/admin/service-work-orders', icon: 'pi pi-wrench' },
         { label: 'Facturación', to: '/admin/billing', icon: 'pi pi-file' },
         { label: 'Consultas', to: '/admin/contact-inquiries', icon: 'pi pi-inbox' },
     ] },
@@ -168,12 +169,14 @@ const profileNavigation = { label: 'Mi perfil', to: '/profile', icon: 'pi pi-use
 const isAdmin = computed(() => authStore.isAdmin);
 const isTreasury = computed(() => authStore.isTreasury);
 const isBilling = computed(() => authStore.isBilling);
+const isServiceTechnician = computed(() => authStore.user?.role === 'service_technician');
 const canAccessPos = computed(() => Boolean(authStore.user?.can_access_pos));
 const isSidebarCollapsed = computed(() => isCollapsed.value && !isMobileViewport.value);
 const homeNavigation = computed(() => {
     if (isTreasury.value) return { to: '/treasury/payments', label: 'LubriStore Tesorería', brand: 'Tesorería' };
     if (isBilling.value) return { to: '/admin/billing', label: 'LubriStore Facturación', brand: 'Facturación' };
     if (isAdmin.value) return { to: '/admin/dashboard', label: 'LubriStore Admin', brand: 'Admin' };
+    if (isServiceTechnician.value) return { to: '/admin/service-work-orders', label: 'LubriStore Taller', brand: 'Taller' };
 
     return { to: '/pos', label: 'LubriStore Punto de venta', brand: 'Punto de venta' };
 });
@@ -182,8 +185,8 @@ const visiblePosNavigation = computed(() => [
     ...(canAccessPos.value ? [{ label: 'Vender', to: '/pos', icon: 'pi pi-shopping-cart' }] : []),
     ...(isAdmin.value ? [{ label: 'Cajas y cajeros', to: '/admin/pos/registers', icon: 'pi pi-wallet' }] : []),
 ]);
-const visibleAdminGroups = computed(() => !isAdmin.value ? [] : adminNavigationGroups
-    .map(group => ({ ...group, children: group.children.filter(item => item.to.startsWith('/admin/')) }))
+const visibleAdminGroups = computed(() => (!isAdmin.value && !isServiceTechnician.value) ? [] : adminNavigationGroups
+    .map(group => ({ ...group, children: group.children.filter(item => item.to.startsWith('/admin/') && (isAdmin.value || item.to === '/admin/service-work-orders')) }))
     .filter(group => group.children.length > 0));
 const visibleGroupSignature = computed(() => visibleAdminGroups.value.map(group => group.id).join('|'));
 const activeGroupId = computed(() => visibleAdminGroups.value

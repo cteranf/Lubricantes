@@ -10,6 +10,7 @@ El mapa de documentación está en [`docs/README.md`](docs/README.md). Los docum
 
 - Catálogo, carrito, checkout, promociones y modelos: `app/Models/Product.php`, `app/Models/ProductPromotion.php`, `app/Services/ProductPricingService.php`, `app/Http/Controllers/Api/V1/OrderController.php` y vistas Vue de catálogo.
 - Pedidos, estado operativo y seguimiento: `app/Models/Order.php`, `app/Support/OrderOperationalStatus.php`, `app/Services/OrderFulfillmentService.php`, `app/Services/OrderDeliveryService.php` y `app/Http/Controllers/Api/V1/OrderTrackingController.php`.
+- Órdenes de trabajo: `app/Models/ServiceWorkOrder.php`, `app/Services/ServiceWorkOrderService.php`, `app/Services/ServiceWorkOrderAuthorization.php`, `app/Services/OrderServiceExecutionService.php` y `app/Http/Controllers/Api/V1/ServiceWorkOrderController.php`. La orden agrupa/asigna; `OrderServiceExecutionEvent` sigue siendo la única fuente del estado por línea.
 - Inventario y reservas: `app/Services/InventoryService.php`, `app/Services/InventoryBalanceLockService.php`, `app/Services/InventoryReservationExpirationService.php` y modelos `WarehouseInventory`, `InventoryReservation` e `InventoryMovement`.
 - Pagos y Tesorería: `app/Services/PaymentProcessingService.php`, `app/Services/TreasuryPaymentApprovalService.php`, `app/Services/TreasuryPaymentRefundService.php`, `app/Support/TransferPaymentInstallments.php` y rutas `/api/v1/treasury`.
 - Facturación: servicios `Electronic*`/`Sunat*`, modelos documentales, `config/electronic_invoicing.php`, vistas administrativas de Facturación y documentos de fases 1–5.
@@ -31,12 +32,15 @@ El mapa de documentación está en [`docs/README.md`](docs/README.md). Los docum
 - El checkout reserva stock. La expiración, liberación, reasignación y consumo son transiciones distintas y deben conservar sus protecciones e idempotencia.
 - `OrderOperationalStatus` es la clasificación canónica para lectura, filtros y presentación de estados operativos legacy. No la uses por sí sola como prueba de que una transición persistente fue completada ni para autorizar una operación financiera.
 - Los estados de pago y operación son dimensiones separadas. `OrderStateService` conserva el rechazo de `refunded` para pedidos ya entregados/recogidos; no canceles un pedido por `payment_status=rejected`. Preserva este comportamiento salvo que la tarea solicite modificarlo explícitamente; en ese caso, revisa sus consecuencias y actualiza las pruebas y documentación relacionadas.
+- La ejecución de una línea de servicio se registra únicamente en `order_service_execution_events`; no la infieras desde pago, entrega, recojo o creación de una orden de trabajo. Esta última se crea solo para pedidos persistidos con servicios, nunca para borradores/proformas ni mediante backfill.
+- Iniciar/finalizar servicio exige administración activa o el rol explícito `service_technician`, asignación activa por sede y un importe de transacciones de pago aprobadas verificables exactamente igual al total del pedido, con `payment_status=approved` y `paid_at`. No habilites el trabajo por un abono, voucher o estado sin evidencia financiera.
+- Una persona técnica ve únicamente órdenes que tiene asignadas en sedes donde conserva autorización activa. Administración puede enrutar y reasignar con motivo auditado; no deduzcas la sede del almacén de despacho. La venta, asignación y ejecución de servicios no deben crear movimientos de inventario, reservas, pagos o caja.
 
 ### Pagos, Tesorería y roles
 
 - No confundas voucher, abono en revisión o ticket de pasarela con pago aprobado. La aprobación se decide en el backend y debe mantener los servicios transaccionales, locks, conciliación y consumo único de reserva.
 - El pago por transferencia admite varios abonos; sus estados y cupos se calculan con `TransferPaymentInstallments`. Cambios de Tesorería deben preservar la suma de aprobados, el saldo y la trazabilidad financiera.
-- Los roles vigentes incluyen `customer`, `admin`, `treasury` y `billing`. Las rutas agrupan `auth:sanctum` y `active_user` con `is_admin`, `is_treasury` o `can_access_billing`; administra permisos en backend, no solo ocultando controles Vue. Acceso a un pedido privado requiere además la propiedad cuando el contrato es de cliente.
+- Los roles vigentes incluyen `customer`, `admin`, `treasury`, `billing` y el rol operativo explícito `service_technician`. Las rutas agrupan `auth:sanctum` y `active_user` con la autorización correspondiente; `service_technician` requiere además asignación activa por sede y trabajo asignado. No infieras permisos por otros roles ni confíes solo en controles Vue. Acceso a un pedido privado requiere además la propiedad cuando el contrato es de cliente.
 - El refund interno no equivale a una devolución automática del gateway ni a una nota de crédito tributaria. No alteres pagos, estados, inventario o referencias financieras fuera del servicio que posee esa transición.
 
 ### Documentos y SUNAT

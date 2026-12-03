@@ -35,6 +35,16 @@ class Branch extends Model
         return $this->hasMany(Warehouse::class);
     }
 
+    public function serviceAssignments()
+    {
+        return $this->hasMany(ServiceBranchAssignment::class);
+    }
+
+    public function serviceWorkOrders()
+    {
+        return $this->hasMany(ServiceWorkOrder::class);
+    }
+
     public function departmentRelation()
     {
         return $this->belongsTo(Department::class, 'department_id');

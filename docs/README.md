@@ -22,7 +22,7 @@ Los informes documentan capacidades y pruebas, no autorizan producción ni demue
 
 ## Perfiles tributarios y servicios
 
-- [Diseño técnico de perfiles tributarios y catálogo de servicios](PERFILES_TRIBUTARIOS_Y_SERVICIOS_DISENO.md): Etapas 1 y 2 implementan el perfil tributario declarado y el catálogo independiente; la Etapa 3 integra líneas de producto/servicio en checkout web y su evidencia QA está en §9.1. No certifica elegibilidad ni habilita capacidades fiscales. POS/proformas para servicios, materiales y órdenes de trabajo siguen pendientes.
+- [Diseño técnico de perfiles tributarios y catálogo de servicios](PERFILES_TRIBUTARIOS_Y_SERVICIOS_DISENO.md): Etapas 1–2 implementan perfil declarado y catálogo; Etapa 3 integra servicios en checkout web, Etapa 4 en POS/proformas y Etapa 5 en órdenes de trabajo (implementada en `feature/service-work-orders`, pendiente de integración a `main`), cada una con su alcance y evidencia. El perfil declarado no certifica elegibilidad ni habilita capacidades fiscales; materiales y consumos siguen fuera de alcance.
 
 ## Inventario, pagos y datos comerciales
 

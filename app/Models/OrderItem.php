@@ -132,6 +132,11 @@ class OrderItem extends Model
         return $this->hasMany(OrderServiceExecutionEvent::class)->orderBy('id');
     }
 
+    public function latestServiceExecutionEvent(): HasOne
+    {
+        return $this->hasOne(OrderServiceExecutionEvent::class)->latestOfMany('id');
+    }
+
     public function serviceExecutionStatus(): string
     {
         if (! $this->isServiceLine()) {

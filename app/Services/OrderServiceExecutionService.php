@@ -11,6 +11,13 @@ use Illuminate\Validation\ValidationException;
 
 class OrderServiceExecutionService
 {
+    public function __construct(private ServiceWorkOrderAuthorization $authorization) {}
+
+    public function canAdminExecuteOrder(Order $order): bool
+    {
+        return $this->authorization->canAdminExecuteOrder($order);
+    }
+
     public function start(Order $order, OrderItem $item, User $actor, ?string $observation = null): array
     {
         return $this->transition($order, $item, $actor, OrderServiceExecutionEvent::IN_PROGRESS, $observation);
@@ -41,15 +48,7 @@ class OrderServiceExecutionService
         return DB::transaction(function () use ($locator, $itemLocator, $actor, $target, $observation): array {
             $order = Order::query()->whereKey($locator->id)->lockForUpdate()->firstOrFail();
             $item = OrderItem::query()->whereKey($itemLocator->id)->where('order_id', $order->id)->lockForUpdate()->firstOrFail();
-            if (! $item->isServiceLine()) {
-                $this->invalid('La ejecución solo se registra para líneas de servicio.');
-            }
-            $posServiceExecutionAfterCounterPickup = $order->sales_channel === 'pos' && $order->status === 'delivered';
-            if (in_array($order->status, ['canceled', 'rejected'], true)
-                || (! $posServiceExecutionAfterCounterPickup && $order->status === 'delivered')
-                || $order->fulfillment_status === Order::FULFILLMENT_CANCELED) {
-                $this->invalid('No se puede actualizar la ejecución de un pedido finalizado.');
-            }
+            $this->authorization->assertCanExecute($order, $item, $actor);
 
             $events = OrderServiceExecutionEvent::query()->where('order_item_id', $item->id)->orderBy('id')->lockForUpdate()->get();
             $current = $events->last()?->to_status ?? OrderServiceExecutionEvent::UNKNOWN;

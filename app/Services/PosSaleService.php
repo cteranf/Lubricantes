@@ -37,6 +37,7 @@ final class PosSaleService
         private ProductPricingService $pricing,
         private MoneyService $money,
         private ProductBarcodeService $barcodes,
+        private ServiceWorkOrderService $serviceWorkOrders,
     ) {}
 
     public function products(PosCashSession $candidate, User $cashier, string $search): array
@@ -436,6 +437,8 @@ final class PosSaleService
 
                     return $item;
                 });
+
+                $this->serviceWorkOrders->ensureForConfirmedOrder($order, $cashier);
 
                 $productOrderItems = $orderItems->filter(fn (OrderItem $item): bool => $item->isProductLine())->values();
                 if ($productOrderItems->isNotEmpty()) {
