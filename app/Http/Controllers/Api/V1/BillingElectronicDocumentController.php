@@ -9,6 +9,7 @@ use App\Models\Order;
 use App\Services\ElectronicDocumentEmissionService;
 use App\Services\ElectronicDocumentPdfRenderer;
 use App\Services\ElectronicDocumentService;
+use App\Services\ElectronicDocumentSpotAssessmentService;
 use App\Services\ElectronicReceiptIssuanceService;
 use App\Services\ServiceSpotAssessmentService;
 use Illuminate\Http\Request;
@@ -16,7 +17,7 @@ use Illuminate\Support\Facades\Storage;
 
 class BillingElectronicDocumentController extends Controller
 {
-    public function __construct(private ElectronicDocumentService $documents, private ElectronicDocumentEmissionService $emissions, private ElectronicReceiptIssuanceService $receipts, private ElectronicDocumentPdfRenderer $pdf, private ServiceSpotAssessmentService $spotAssessments) {}
+    public function __construct(private ElectronicDocumentService $documents, private ElectronicDocumentEmissionService $emissions, private ElectronicReceiptIssuanceService $receipts, private ElectronicDocumentPdfRenderer $pdf, private ServiceSpotAssessmentService $spotAssessments, private ElectronicDocumentSpotAssessmentService $documentSpotAssessments) {}
 
     public function prepare(Request $request, int $order)
     {
@@ -123,6 +124,40 @@ class BillingElectronicDocumentController extends Controller
         $freshDocument = $document->fresh();
 
         return response()->json(['data' => $this->spotAssessments->present($assessment, $freshDocument, $assessment->orderItem)]);
+    }
+
+    public function documentSpotAssessments(Request $request, int $id)
+    {
+        abort_unless($request->user()?->isBilling() === true && $request->user()?->is_active, 403, 'Solo Facturación activa puede consultar evaluaciones SPOT de operación.');
+        $document = ElectronicDocument::query()->findOrFail($id);
+
+        return response()->json(['data' => $this->documentSpotAssessments->list($document, $request->user())]);
+    }
+
+    public function storeDocumentSpotAssessment(Request $request, int $id)
+    {
+        abort_unless($request->user()?->isBilling() === true && $request->user()?->is_active, 403, 'Solo Facturación activa puede registrar evaluaciones SPOT de operación.');
+        abort_if(array_diff(array_keys($request->all()), ['document_version', 'idempotency_key', 'outcome', 'facts_considered', 'rationale', 'evidence_reference', '_token']) !== [], 422, 'La solicitud contiene campos no permitidos.');
+        $data = $request->validate([
+            'document_version' => ['required', 'integer', 'min:1'],
+            'idempotency_key' => ['required', 'uuid'],
+            'outcome' => ['required', 'in:indeterminate,subject,not_subject'],
+            'facts_considered' => ['required', 'string', 'min:10', 'max:4000'],
+            'rationale' => ['required', 'string', 'min:10', 'max:4000'],
+            'evidence_reference' => ['nullable', 'string', 'max:255'],
+        ], [
+            'outcome.in' => 'Selecciona indeterminado, sujeto o no sujeto sustentado.',
+            'facts_considered.required' => 'Registra los hechos considerados para la operación completa.',
+            'facts_considered.min' => 'Los hechos considerados deben incluir al menos 10 caracteres.',
+            'rationale.required' => 'Registra el fundamento de la evaluación.',
+            'rationale.min' => 'El fundamento debe incluir al menos 10 caracteres.',
+        ]);
+        $document = ElectronicDocument::query()->findOrFail($id);
+        $assessment = $this->documentSpotAssessments->assess($document, $request->user(), $data);
+        $freshDocument = $document->fresh();
+        $fingerprint = $this->documentSpotAssessments->currentFingerprint($freshDocument);
+
+        return response()->json(['data' => $this->documentSpotAssessments->present($assessment, $fingerprint)]);
     }
 
     public function query(Request $request, int $id)

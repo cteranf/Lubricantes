@@ -76,7 +76,10 @@ class ElectronicInvoicingFrontendTest extends TestCase
         $this->assertStringContainsString("taxPreview?.status === 'review_required'", $checkout);
         $this->assertStringContainsString('Se conserva el total comercial mostrado', $checkout);
         $this->assertStringContainsString('Declaraciones SPOT por línea de servicio', $inbox);
-        $this->assertStringContainsString('No se deduce que la operación completa esté no sujeta', $inbox);
+        $this->assertStringContainsString('no se agregan automáticamente', strtolower($inbox));
+        $this->assertStringContainsString('Evaluación declarada de la operación completa', $inbox);
+        $this->assertStringContainsString('/document-spot-assessments', $inbox);
+        $this->assertStringContainsString('facts_considered', $inbox);
         $this->assertStringContainsString('no una aprobación de SUNAT', $inbox);
         $this->assertStringContainsString('authStore.isBilling', $inbox);
         $this->assertStringContainsString('/service-spot-assessments', $inbox);

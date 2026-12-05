@@ -22,7 +22,7 @@ Los informes documentan capacidades y pruebas, no autorizan producción ni demue
 
 ## Perfiles tributarios y servicios
 
-- [Diseño técnico de perfiles tributarios y catálogo de servicios](PERFILES_TRIBUTARIOS_Y_SERVICIOS_DISENO.md): Etapas 1–5 y 6A están integradas en `main`; 6A conserva snapshots de perfil y `pending_review` es informativo. La Etapa 6B.1 se desarrolla en `feature/service-units-spot-assessments`: unidades técnicas explícitas con snapshot y evaluaciones SPOT internas por línea de servicio. No habilita generación/transporte fiscal para servicios, no calcula detracciones ni significa aprobación SUNAT. Para la matriz de capacidades, evidencia histórica y pendientes de revisión visual, consulta el apartado de cierre del documento. La revisión visual de órdenes de trabajo a 1280×900 y 390×844 sigue pendiente antes del despliegue.
+- [Diseño técnico de perfiles tributarios y catálogo de servicios](PERFILES_TRIBUTARIOS_Y_SERVICIOS_DISENO.md): Etapas 1–5 y 6A están integradas en `main`; 6A conserva snapshots de perfil y `pending_review` es informativo. 6B.1 está integrada con unidades técnicas explícitas y declaraciones SPOT por línea; su complemento en `feature/document-spot-assessments` agrega una evaluación global declarativa, independiente y versionada por documento, sin agregar resultados de línea ni aplicar reglas tributarias. La evaluación mantiene `service_line_not_supported` y no calcula detracciones ni habilita generación/transporte fiscal para servicios. El apartado 11.8 registra contrato y evidencia MySQL/SQLite de esta ampliación. La revisión visual de Facturación (incluida la nueva sección SPOT) y de órdenes de trabajo a 1280×900 y 390×844 sigue pendiente antes del despliegue.
 
 ## Inventario, pagos y datos comerciales
 

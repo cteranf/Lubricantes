@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\Branch;
 use App\Models\CatalogService;
 use App\Models\ElectronicDocument;
+use App\Models\ElectronicDocumentSpotAssessment;
 use App\Models\InventoryMovement;
 use App\Models\InventoryReservation;
 use App\Models\Order;
@@ -660,6 +661,122 @@ class ServiceOrderLinesTest extends TestCase
         $this->assertDatabaseCount('service_spot_assessments', 2);
         $this->assertDatabaseCount('electronic_document_attempts', 0);
         $this->assertDatabaseCount('electronic_document_outbox', 0);
+    }
+
+    public function test_document_spot_assessment_is_independent_versioned_private_and_snapshot_bound(): void
+    {
+        config(['electronic_invoicing.enabled' => true]);
+        $customer = User::factory()->create(['role' => 'customer', 'is_active' => true]);
+        $billing = User::factory()->create(['role' => 'billing', 'is_active' => true]);
+        $service = $this->service('DOC-SPOT', 'Servicio de evaluación documental', '125.00');
+        $service->forceFill(['unit_code' => 'ZZ', 'quantity_nature' => 'non_quantifiable'])->save();
+        $branch = $this->branch();
+        Sanctum::actingAs($customer);
+        $orderResponse = $this->postJson('/api/v1/orders', [
+            'checkout_token' => (string) Str::uuid(), 'delivery_type' => 'pickup', 'pickup_branch_id' => $branch->id,
+            'payment_method' => 'transferencia', 'items' => [['line_type' => 'service', 'service_id' => $service->id, 'quantity' => 1]],
+        ])->assertCreated();
+        $order = Order::with('items')->findOrFail($orderResponse->json('id'));
+        $order->forceFill(['requested_receipt_type' => 'factura'])->save();
+
+        Sanctum::actingAs($billing);
+        $draft = $this->postJson('/api/v1/billing/orders/'.$order->id.'/electronic-documents', ['preparation_key' => (string) Str::uuid()])->assertCreated();
+        $documentId = (int) $draft->json('data.id');
+        $line = $order->items->sole();
+        $base = '/api/v1/billing/electronic-documents/'.$documentId.'/document-spot-assessments';
+        $this->getJson($base)->assertOk()->assertJsonPath('data.status', 'absent')->assertJsonPath('data.history', []);
+
+        $lineAssessment = $this->postJson("/api/v1/billing/electronic-documents/{$documentId}/service-lines/{$line->id}/spot-assessments", [
+            'document_version' => 1, 'idempotency_key' => (string) Str::uuid(), 'outcome' => 'subject',
+            'rationale' => 'Declaración por línea separada.', 'evidence_reference' => 'LINEA-QA',
+        ])->assertOk();
+        $operationInput = [
+            'document_version' => 1, 'idempotency_key' => (string) Str::uuid(), 'outcome' => 'not_subject',
+            'facts_considered' => 'Servicio individual, receptor y operación nacional revisados.',
+            'rationale' => 'Declaración integral de prueba respaldada por revisión interna.',
+            'evidence_reference' => 'OPERACION-QA-1',
+        ];
+        $this->postJson($base, [...$operationInput, 'facts_considered' => 'corto'])->assertUnprocessable()->assertJsonValidationErrors('facts_considered');
+        $this->assertDatabaseCount('electronic_document_spot_assessments', 0);
+
+        $saved = $this->postJson($base, $operationInput)->assertOk()
+            ->assertJsonPath('data.version', 1)->assertJsonPath('data.outcome', 'not_subject')
+            ->assertJsonPath('data.applicable_to_current_snapshot', true)
+            ->assertJsonPath('data.line_assessment_references.0.assessment_id', $lineAssessment->json('data.id'))
+            ->assertJsonPath('data.line_assessment_references.0.version', 1)
+            ->assertJsonPath('data.line_assessment_references.0.applicable_to_current_snapshot', true);
+        $this->postJson($base, $operationInput)->assertOk()->assertJsonPath('data.id', $saved->json('data.id'));
+        $this->assertDatabaseCount('electronic_document_spot_assessments', 1);
+        $savedSnapshot = ElectronicDocumentSpotAssessment::query()->findOrFail($saved->json('data.id'))->operation_snapshot;
+        $this->assertSame('factura', $savedSnapshot['document_type']);
+        $this->assertSame('PEN', $savedSnapshot['currency']);
+        $this->assertSame('125.00', $savedSnapshot['amounts']['total']);
+        $this->assertSame(1, $savedSnapshot['lines'][0]['quantity']);
+        $this->assertSame('ZZ', $savedSnapshot['lines'][0]['service_unit_code']);
+        $this->postJson($base, [...$operationInput, 'rationale' => 'Otra declaración con misma clave.'])->assertStatus(409);
+
+        $document = ElectronicDocument::query()->findOrFail($documentId);
+        DB::table('electronic_documents')->where('id', $documentId)->update([
+            'seller_snapshot' => json_encode([...$document->seller_snapshot, 'source' => 'metadato-no-evaluado']),
+        ]);
+        $this->getJson($base)->assertOk()->assertJsonPath('data.status', 'current');
+
+        $currentDocument = ElectronicDocument::query()->findOrFail($documentId);
+        $amounts = [...$currentDocument->amounts_snapshot, 'shipping_amount' => '7.00', 'tax_snapshot' => ['tax' => '7.00']];
+        $lines = $currentDocument->lines_snapshot;
+        $lines['items'][0] = [...$lines['items'][0], 'quantity' => 2, 'service_unit_code' => 'XX', 'unit_price' => '62.50', 'subtotal' => '125.00', 'tax' => ['tax' => '7.00']];
+        DB::table('electronic_documents')->where('id', $documentId)->update([
+            'amounts_snapshot' => json_encode($amounts), 'lines_snapshot' => json_encode($lines),
+        ]);
+        $this->getJson($base)->assertOk()->assertJsonPath('data.status', 'stale');
+
+        $this->putJson('/api/v1/billing/electronic-documents/'.$documentId, ['version' => 1, 'recipient' => ['name' => 'Receptor modificado']])->assertOk();
+        $this->getJson($base)->assertOk()->assertJsonPath('data.status', 'stale')->assertJsonPath('data.history.0.applicable_to_current_snapshot', false);
+        $secondInput = [...$operationInput, 'document_version' => 2, 'idempotency_key' => (string) Str::uuid(), 'outcome' => 'subject'];
+        $second = $this->postJson($base, $secondInput)->assertOk()->assertJsonPath('data.version', 2)->assertJsonPath('data.outcome', 'subject');
+        $this->postJson($base, [...$secondInput, 'idempotency_key' => (string) Str::uuid(), 'outcome' => 'indeterminate'])->assertOk()
+            ->assertJsonPath('data.version', 3)->assertJsonPath('data.outcome', 'indeterminate');
+        $this->assertSame('not_subject', ElectronicDocumentSpotAssessment::query()->findOrFail($saved->json('data.id'))->outcome);
+        $this->assertSame('subject', ElectronicDocumentSpotAssessment::query()->findOrFail($second->json('data.id'))->outcome);
+
+        $lineSecond = $this->postJson("/api/v1/billing/electronic-documents/{$documentId}/service-lines/{$line->id}/spot-assessments", [
+            'document_version' => 2, 'idempotency_key' => (string) Str::uuid(), 'outcome' => 'not_subject',
+            'rationale' => 'Segunda versión por línea.', 'evidence_reference' => null,
+        ])->assertOk();
+        $this->assertSame(2, $lineSecond->json('data.version'));
+        $this->getJson($base)->assertOk()->assertJsonPath('data.status', 'stale');
+
+        $readiness = $this->getJson('/api/v1/billing/electronic-documents/'.$documentId.'/readiness')->assertOk();
+        $this->assertContains('service_line_not_supported', $readiness->json('data.blocking_reasons'));
+        $this->assertNull(ElectronicDocument::findOrFail($documentId)->series);
+        $this->assertNull(ElectronicDocument::findOrFail($documentId)->document_number);
+        $this->assertDatabaseCount('electronic_document_attempts', 0);
+        $this->assertDatabaseCount('electronic_document_outbox', 0);
+        $this->assertSame('125.00', $order->fresh()->total);
+        $this->assertSame(0, InventoryReservation::query()->where('order_id', $order->id)->count());
+        $this->assertSame(0, InventoryMovement::query()->where('reference_type', 'order')->where('reference_id', (string) $order->id)->count());
+        $this->assertSame(0, PaymentTransaction::query()->where('order_id', $order->id)->count());
+
+        Sanctum::actingAs($customer);
+        $this->getJson('/api/v1/orders/'.$order->id.'/tracking')->assertOk()->assertDontSee('OPERACION-QA-1')->assertDontSee('Servicio individual, receptor');
+        foreach ([['admin', true], ['treasury', true], ['customer', true], ['billing', false]] as [$role, $active]) {
+            Sanctum::actingAs(User::factory()->create(['role' => $role, 'is_active' => $active]));
+            $this->getJson($base)->assertForbidden();
+            $this->postJson($base, [...$operationInput, 'idempotency_key' => (string) Str::uuid()])->assertForbidden();
+        }
+        Sanctum::actingAs($billing);
+        try {
+            DB::table('electronic_document_spot_assessments')->where('id', $saved->json('data.id'))->update(['rationale' => 'alteración masiva']);
+            $this->fail('El trigger debe impedir actualizar evaluaciones documentales en bloque.');
+        } catch (QueryException) {
+            $this->assertSame('Declaración integral de prueba respaldada por revisión interna.', ElectronicDocumentSpotAssessment::findOrFail($saved->json('data.id'))->rationale);
+        }
+        try {
+            DB::table('electronic_document_spot_assessments')->where('id', $saved->json('data.id'))->delete();
+            $this->fail('El trigger debe impedir borrar el historial documental.');
+        } catch (QueryException) {
+            $this->assertDatabaseCount('electronic_document_spot_assessments', 3);
+        }
     }
 
     private function serviceRefundOrderSnapshot(Order $order): array

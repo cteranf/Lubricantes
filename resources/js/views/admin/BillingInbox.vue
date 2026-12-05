@@ -134,7 +134,7 @@
                 </section>
 
                 <section v-if="canRecordSpot && serviceLines.length" class="space-y-3 rounded-lg border border-violet-200 bg-violet-50/50 p-3" aria-label="Evaluación declarada de SPOT">
-                  <div><h5 class="font-bold text-slate-900">Declaraciones SPOT por línea de servicio</h5><p class="mt-1 text-sm text-slate-700">Cada declaración corresponde solo a la línea indicada y conserva el snapshot completo del documento. No se deduce que la operación completa esté no sujeta porque todas sus líneas se declaren así; esta evaluación global aún no está implementada. Es un registro interno de Facturación, no una aprobación de SUNAT ni un cálculo de detracciones. Los servicios continúan bloqueados para generación fiscal en esta etapa.</p></div>
+                  <div><h5 class="font-bold text-slate-900">Declaraciones SPOT por línea de servicio</h5><p class="mt-1 text-sm text-slate-700">Cada declaración corresponde solo a la línea indicada y conserva el snapshot completo del documento. No se agregan automáticamente para obtener una conclusión global. Es un registro interno de Facturación, no una aprobación de SUNAT ni un cálculo de detracciones. Los servicios continúan bloqueados para generación fiscal en esta etapa.</p></div>
                   <p v-if="spotError" class="rounded border border-red-200 bg-white p-3 text-sm text-red-800" role="alert">{{ spotError }}</p>
                   <article v-for="line in serviceLines" :key="line.order_item_id" class="space-y-3 rounded-lg border bg-white p-3">
                     <div class="flex flex-wrap items-start justify-between gap-2"><div><b>{{ line.name || 'Servicio histórico' }}</b><p class="text-xs text-slate-600">Cantidad {{ line.quantity }} · unidad {{ line.service_unit_code || 'pendiente' }} · {{ quantityNatureLabel(line.service_quantity_nature) }}</p></div><Tag :value="latestSpot(line.order_item_id)?.applicable_to_current_snapshot ? spotOutcomeLabel(latestSpot(line.order_item_id).outcome) : latestSpot(line.order_item_id) ? 'Evaluación anterior · requiere reevaluar' : 'Pendiente de evaluar'" :severity="latestSpot(line.order_item_id)?.applicable_to_current_snapshot ? 'info' : 'warn'" /></div>
@@ -146,6 +146,23 @@
                     </div>
                     <ol v-if="spotHistory(line.order_item_id).length" class="space-y-2 border-t pt-2 text-sm" aria-label="Historial de evaluación SPOT"><li v-for="assessment in spotHistory(line.order_item_id)" :key="assessment.id" class="rounded bg-slate-50 p-2"><div class="flex flex-wrap justify-between gap-2"><b>v{{ assessment.version }} · {{ spotOutcomeLabel(assessment.outcome) }}<span v-if="!assessment.applicable_to_current_snapshot"> · no aplica al snapshot actual</span></b><time class="text-xs text-slate-500">{{ formatDate(assessment.created_at) }}</time></div><p class="mt-1">{{ assessment.rationale }}</p><p v-if="assessment.evidence_reference" class="mt-1 text-xs text-slate-600">Referencia: {{ assessment.evidence_reference }}</p><p class="mt-1 text-xs text-slate-500">Registrado por {{ assessment.actor?.name || 'Facturación' }}</p></li></ol>
                   </article>
+                </section>
+
+                <section v-if="canRecordSpot" class="space-y-3 rounded-lg border border-fuchsia-200 bg-fuchsia-50/50 p-3" aria-label="Evaluación SPOT de la operación completa">
+                  <div><h5 class="font-bold text-slate-900">Evaluación declarada de la operación completa</h5><p class="mt-1 text-sm text-slate-700">La evaluación expresa el criterio declarado por Facturación sobre este snapshot íntegro. No es una determinación de SUNAT ni aprobación contable, no calcula detracciones y no habilita la emisión. Las declaraciones por línea solo se registran como referencias de sustento; no se agregan para formar esta conclusión.</p></div>
+                  <p class="rounded bg-white p-2 text-sm" role="status">Estado: <b>{{ documentSpotStatusLabel }}</b></p>
+                  <p v-if="documentSpotError" class="rounded border border-red-200 bg-white p-3 text-sm text-red-800" role="alert">{{ documentSpotError }}</p>
+                  <div v-if="draft.status === 'draft' && electronicEnabled" class="grid gap-3 sm:grid-cols-2">
+                    <label class="text-sm font-semibold">Resultado declarado<select v-model="documentSpotForm.outcome" class="field mt-1" :disabled="documentSpotBusy"><option value="indeterminate">Indeterminado</option><option value="subject">Sujeto</option><option value="not_subject">No sujeto sustentado</option></select></label>
+                    <label class="text-sm font-semibold">Referencia de evidencia (opcional)<input v-model.trim="documentSpotForm.evidence_reference" class="field mt-1" maxlength="255" placeholder="Referencia interna del sustento" :disabled="documentSpotBusy"></label>
+                    <label class="text-sm font-semibold sm:col-span-2">Hechos considerados<textarea v-model.trim="documentSpotForm.facts_considered" class="field mt-1" rows="3" maxlength="4000" placeholder="Describe los hechos que consideraste para esta operación completa" :disabled="documentSpotBusy"></textarea><small v-if="documentSpotFieldErrors.facts_considered" class="mt-1 block font-normal text-red-700">{{ documentSpotFieldErrors.facts_considered[0] }}</small></label>
+                    <label class="text-sm font-semibold sm:col-span-2">Fundamento<textarea v-model.trim="documentSpotForm.rationale" class="field mt-1" rows="3" maxlength="4000" placeholder="Explica la justificación de la declaración; no existe un checklist universal" :disabled="documentSpotBusy"></textarea><small v-if="documentSpotFieldErrors.rationale" class="mt-1 block font-normal text-red-700">{{ documentSpotFieldErrors.rationale[0] }}</small></label>
+                    <div class="flex justify-end sm:col-span-2"><Button label="Registrar evaluación del documento" icon="pi pi-history" size="small" severity="help" :loading="documentSpotBusy" :disabled="documentBusy || documentSpotBusy || !documentSpotForm.facts_considered.trim() || !documentSpotForm.rationale.trim()" @click="saveDocumentSpotAssessment" /></div>
+                  </div>
+                  <ol v-if="documentSpotHistory.length" class="space-y-2 border-t pt-2 text-sm" aria-label="Historial SPOT de la operación">
+                    <li v-for="assessment in documentSpotHistory" :key="assessment.id" class="rounded bg-white p-3"><div class="flex flex-wrap justify-between gap-2"><b>v{{ assessment.version }} · {{ spotOutcomeLabel(assessment.outcome) }}<span v-if="!assessment.applicable_to_current_snapshot"> · obsoleta para el snapshot actual</span></b><time class="text-xs text-slate-500">{{ formatDate(assessment.created_at) }}</time></div><p class="mt-1"><b>Hechos:</b> {{ assessment.facts_considered }}</p><p class="mt-1"><b>Fundamento:</b> {{ assessment.rationale }}</p><p v-if="assessment.evidence_reference" class="mt-1 text-xs text-slate-600">Referencia privada: {{ assessment.evidence_reference }}</p><p class="mt-1 text-xs text-slate-500">Registró {{ assessment.actor?.name || 'Facturación' }} · versión del borrador v{{ assessment.document_version }}</p><div class="mt-1 text-xs text-slate-600"><p>Referencias SPOT por línea consultadas (sustento relacionado, sin agregación):</p><ul v-if="assessment.line_assessment_references?.length" class="list-inside list-disc"><li v-for="reference in assessment.line_assessment_references" :key="reference.order_item_id">Línea {{ reference.order_item_id }} · {{ reference.assessment_id ? `v${reference.version} · ${spotOutcomeLabel(reference.outcome)}` : 'sin declaración' }} · {{ reference.assessment_id ? reference.applicable_to_current_snapshot ? 'vigente cuando se registró esta evaluación' : 'obsoleta cuando se registró esta evaluación' : 'sin versión' }}</li></ul><span v-else>El snapshot no contiene líneas de servicio.</span></div></li>
+                  </ol>
+                  <p class="text-xs text-slate-600">El resultado “No sujeto sustentado” no autoriza por sí solo numerar ni emitir. El bloqueo fiscal de servicios y cualquier otro bloqueo vigente permanecen.</p>
                 </section>
 
                 <section v-if="draft.amounts?.tax_snapshot" class="rounded-lg border bg-slate-50 p-3 text-sm" aria-label="Desglose tributario guardado">
@@ -201,6 +218,12 @@ const summarySetupAvailable = ref(false), summarySetupReasons = ref([]), receipt
 const summaryLoading = ref(false), summaryBusy = ref(false), summaryError = ref('');
 const spotAssessments = ref({}), spotForms = ref({}), spotErrors = ref({}), spotBusy = ref({});
 const spotIdempotencyKeys = new Map();
+const documentSpotAssessment = ref({ status: 'absent', latest: null, history: [] });
+const documentSpotForm = reactive({ outcome: 'indeterminate', facts_considered: '', rationale: '', evidence_reference: '' });
+const documentSpotFieldErrors = ref({}), documentSpotError = ref(''), documentSpotBusy = ref(false);
+let documentSpotIdempotencyKey = '';
+const documentSpotHistory = computed(() => documentSpotAssessment.value.history || []);
+const documentSpotStatusLabel = computed(() => ({ absent: 'Ausente', current: 'Vigente para el snapshot actual', stale: 'Obsoleta; requiere una nueva versión' })[documentSpotAssessment.value.status] || 'No disponible');
 const canRecordSpot = computed(() => Boolean(authStore.isBilling));
 const serviceLines = computed(() => (draft.value?.lines?.items || []).filter(line => line.line_type === 'service' && line.order_item_id));
 const canQueryReceiptSummary = computed(() => {
@@ -245,7 +268,7 @@ function missingFieldLabel(value) {
   return labels[value] || value.replaceAll('_', ' ');
 }
 function sourceLabel(value) { return ({ current_business_profile: 'perfil vigente del negocio', order_checkout_snapshot: 'solicitud guardada al comprar', order_item_snapshots: 'líneas históricas del pedido' })[value] || 'snapshot guardado'; }
-function eventLabel(value) { return ({ prepared: 'Borrador preparado', updated: 'Borrador corregido', confirmed: 'Confirmado para procesamiento', status_queried: 'Resultado consultado', processed: 'Procesamiento actualizado' })[value] || 'Evento del documento'; }
+function eventLabel(value) { return ({ prepared: 'Borrador preparado', updated: 'Borrador corregido', confirmed: 'Confirmado para procesamiento', status_queried: 'Resultado consultado', processed: 'Procesamiento actualizado', document_spot_assessed: 'Evaluación SPOT de operación registrada' })[value] || 'Evento del documento'; }
 function fieldError(path) { return draftErrors.value[path]?.[0] || ''; }
 function clearFieldError(path) { delete draftErrors.value[path]; }
 function onDraftFieldInput(path) { clearFieldError(path); emissionReadiness.value = null; }
@@ -266,6 +289,30 @@ async function loadSpotAssessments(id) {
     spotAssessments.value = (data.data || []).reduce((result, item) => { (result[item.order_item_id] ||= []).unshift(item); return result; }, {});
   } catch (exception) { spotError.value = exception.response?.data?.message || 'No se pudo cargar el historial SPOT privado.'; }
 }
+async function loadDocumentSpotAssessments(id) {
+  documentSpotError.value = ''; documentSpotAssessment.value = { status: 'absent', latest: null, history: [] }; documentSpotFieldErrors.value = {};
+  if (!canRecordSpot.value || !id) return;
+  try { documentSpotAssessment.value = (await api.get(`/billing/electronic-documents/${id}/document-spot-assessments`)).data.data; }
+  catch (exception) { documentSpotError.value = exception.response?.data?.message || 'No se pudo cargar el historial SPOT privado del documento.'; }
+}
+async function saveDocumentSpotAssessment() {
+  if (!draft.value || documentSpotBusy.value || documentBusy.value || !documentSpotForm.facts_considered.trim() || !documentSpotForm.rationale.trim()) return;
+  documentSpotBusy.value = true; documentSpotError.value = ''; documentSpotFieldErrors.value = {};
+  if (!documentSpotIdempotencyKey) documentSpotIdempotencyKey = randomKey();
+  try {
+    await api.post(`/billing/electronic-documents/${draft.value.id}/document-spot-assessments`, {
+      document_version: draft.value.version, idempotency_key: documentSpotIdempotencyKey, outcome: documentSpotForm.outcome,
+      facts_considered: documentSpotForm.facts_considered, rationale: documentSpotForm.rationale, evidence_reference: documentSpotForm.evidence_reference || null,
+    });
+    documentSpotIdempotencyKey = '';
+    Object.assign(documentSpotForm, { outcome: 'indeterminate', facts_considered: '', rationale: '', evidence_reference: '' });
+    await loadDocumentSpotAssessments(draft.value.id);
+  } catch (exception) {
+    if ([409, 422].includes(exception.response?.status)) documentSpotIdempotencyKey = '';
+    documentSpotFieldErrors.value = exception.response?.data?.errors || {};
+    documentSpotError.value = exception.response?.data?.message || 'No se guardó la evaluación; los datos permanecen para reintentar.';
+  } finally { documentSpotBusy.value = false; }
+}
 async function saveSpotAssessment(line) {
   const lineId = line.order_item_id, form = spotForms.value[lineId];
   if (!draft.value || !form?.rationale.trim() || spotBusy.value[lineId] || documentBusy.value) return;
@@ -276,6 +323,7 @@ async function saveSpotAssessment(line) {
     spotIdempotencyKeys.delete(lineId);
     spotForms.value[lineId] = { outcome: 'indeterminate', rationale: '', evidence_reference: '' };
     await loadSpotAssessments(draft.value.id);
+    await loadDocumentSpotAssessments(draft.value.id);
     const refreshed = await fetchDraft(draft.value.id); setDraft(refreshed.document); emissionReadiness.value = refreshed.readiness;
   } catch (exception) { if ([409, 422].includes(exception.response?.status)) spotIdempotencyKeys.delete(lineId); spotErrors.value[lineId] = exception.response?.data?.message || 'No se guardó la evaluación; los datos permanecen para reintentar.'; }
   finally { spotBusy.value[lineId] = false; }
@@ -380,7 +428,7 @@ function closeDetail() { detailOpen.value = false; detailRequestSequence++; }
 
 async function openDetail(row) {
   const requestId = ++detailRequestSequence;
-  detail.value = null; draft.value = null; draftBase.value = null; emissionReadiness.value = null; versionConflict.value = false; conflictEdits.value = null; spotAssessments.value = {}; spotForms.value = {}; spotErrors.value = {};
+  detail.value = null; draft.value = null; draftBase.value = null; emissionReadiness.value = null; versionConflict.value = false; conflictEdits.value = null; spotAssessments.value = {}; spotForms.value = {}; spotErrors.value = {}; documentSpotAssessment.value = { status: 'absent', latest: null, history: [] }; documentSpotError.value = ''; documentSpotIdempotencyKey = '';
   preparationKey.value = readPreparationKey(row.id); detailError.value = ''; documentError.value = ''; draftErrors.value = {}; electronicEnabled.value = false;
   detailOpen.value = true; detailLoading.value = true;
   try {
@@ -403,7 +451,7 @@ async function prepareDraft() {
   try {
     const response = await api.post(`/billing/orders/${orderId}/electronic-documents`, { preparation_key: preparationKey.value });
     setDraft(response.data.data); preparationKey.value = ''; clearPreparationKey(orderId);
-    await loadSpotAssessments(response.data.data.id);
+    await Promise.all([loadSpotAssessments(response.data.data.id), loadDocumentSpotAssessments(response.data.data.id)]);
     try { await refreshOrder(orderId); } catch { detailError.value = 'El borrador se preparó; no se pudo actualizar la lista del pedido.'; }
     toast.add({ severity: 'success', summary: 'Borrador preparado', detail: 'La solicitud sigue sin estar emitida.', life: 4500 });
   } catch (exception) { documentError.value = exception.response?.data?.message || 'No se confirmó la respuesta. Reintenta desde este pedido para recuperar el mismo borrador.'; }
@@ -415,7 +463,7 @@ async function fetchDraft(id) {
 }
 async function openDraft(id) {
   documentBusy.value = true; documentError.value = ''; draftErrors.value = {};
-  try { const result = await fetchDraft(id); setDraft(result.document); emissionReadiness.value = result.readiness; versionConflict.value = false; conflictEdits.value = null; await loadSpotAssessments(id); }
+  try { const result = await fetchDraft(id); setDraft(result.document); emissionReadiness.value = result.readiness; versionConflict.value = false; conflictEdits.value = null; await Promise.all([loadSpotAssessments(id), loadDocumentSpotAssessments(id)]); }
   catch (exception) { documentError.value = exception.response?.data?.message || 'No se pudo cargar el documento.'; }
   finally { documentBusy.value = false; }
 }
@@ -427,6 +475,7 @@ async function loadCurrentDraft() {
     const result = await fetchDraft(id);
     setDraft(result.document);
     await loadSpotAssessments(id);
+    await loadDocumentSpotAssessments(id);
     draft.value = { ...result.document, seller: { ...result.document.seller, ...(local?.seller || {}) }, recipient: { ...result.document.recipient, ...(local?.recipient || {}) } };
     emissionReadiness.value = result.readiness; versionConflict.value = false; conflictEdits.value = null; documentError.value = 'Se cargó la versión vigente; tus cambios siguen en el formulario. Revísalos antes de guardar.';
   } catch (exception) { documentError.value = exception.response?.data?.message || 'No se pudo cargar la versión vigente; se conservaron tus cambios.'; }
@@ -478,6 +527,7 @@ async function saveDraft() {
   try {
     setDraft((await api.put(`/billing/electronic-documents/${id}`, { version: draft.value.version, seller: Object.fromEntries(sellerFields.map(field => [field.key, draft.value.seller[field.key] || null])), recipient: Object.fromEntries(recipientFields.map(field => [field.key, draft.value.recipient[field.key] || null])) })).data.data);
     await loadSpotAssessments(id);
+    await loadDocumentSpotAssessments(id);
     await refreshOrder(orderId); toast.add({ severity: 'success', summary: 'Borrador actualizado', detail: 'Los cambios se guardaron en la versión vigente.', life: 4500 });
   } catch (exception) {
     versionConflict.value = exception.response?.status === 409;
