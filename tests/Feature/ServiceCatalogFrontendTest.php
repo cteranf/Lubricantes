@@ -15,6 +15,8 @@ class ServiceCatalogFrontendTest extends TestCase
         foreach ([
             'Nuevo servicio', 'Buscar por código o nombre', 'Todos', 'Activos', 'Inactivos',
             'Precio final (S/)', 'Duración estimada (minutos, opcional)', 'Clasificación tributaria (opcional)',
+            'Unidad técnica del servicio', 'Naturaleza de cantidad', 'Unidad de servicio (ZZ · Catálogo SUNAT 03)',
+            'Pendiente de definir', 'service.unit_pending', 'Unidad pendiente',
             'no certifica SUNAT ni constituye aprobación contable', 'Los servicios gratuitos están fuera de esta etapa;',
             'No hay servicios para mostrar', 'role="dialog"', 'aria-modal="true"', 'Cancelar',
             'confirm.require', '/admin/services', '/status', 'AdminPagination', 'md:hidden', 'md:block',
@@ -27,5 +29,6 @@ class ServiceCatalogFrontendTest extends TestCase
         $this->assertStringContainsString("{ label: 'Servicios', to: '/admin/services'", $layout);
         $this->assertStringNotContainsString('warehouse_id', $view);
         $this->assertStringNotContainsString('stock', $view);
+        $this->assertStringNotContainsString('value="NIU"', $view);
     }
 }

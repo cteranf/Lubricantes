@@ -642,24 +642,35 @@ class ElectronicInvoicingFoundationTest extends TestCase
         $this->assertNotContains('tax_profile_snapshot_missing_legacy', $eligibility->reasons($document, $order));
     }
 
-    public function test_electronic_preparation_rejects_service_lines_without_creating_a_fiscal_draft(): void
+    public function test_electronic_preparation_keeps_service_snapshots_but_blocks_fiscal_generation_before_numbering(): void
     {
         config(['electronic_invoicing.enabled' => true]);
         $service = CatalogService::query()->create([
             'code' => 'EINV-SERVICE-QA', 'normalized_code' => 'EINV-SERVICE-QA', 'name' => 'Servicio sintético',
-            'price' => '25.00', 'currency' => 'PEN', 'is_active' => true,
+            'price' => '25.00', 'currency' => 'PEN', 'unit_code' => 'ZZ', 'quantity_nature' => 'non_quantifiable', 'is_active' => true,
         ]);
         $order = $this->order(User::factory()->create(['role' => 'customer']), '25.00');
         OrderItem::query()->create([
             'order_id' => $order->id, 'line_type' => 'service', 'service_id' => $service->id,
             'product_id' => null, 'product_name' => 'Servicio sintético', 'line_name_snapshot' => 'Servicio sintético',
+            'service_unit_code_snapshot' => 'ZZ', 'service_quantity_nature_snapshot' => 'non_quantifiable',
             'quantity' => 1, 'regular_price' => '25.00', 'price' => '25.00', 'subtotal' => '25.00',
         ]);
+        $order->forceFill(['requested_receipt_type' => 'boleta'])->save();
         Sanctum::actingAs(User::factory()->create(['role' => 'billing', 'is_active' => true]));
-        $this->postJson('/api/v1/billing/orders/'.$order->id.'/electronic-documents', ['preparation_key' => (string) Str::uuid()])
-            ->assertStatus(422)->assertJsonPath('code', 'service_line_not_supported');
-        $this->assertDatabaseCount('electronic_documents', 0);
+        $prepared = $this->postJson('/api/v1/billing/orders/'.$order->id.'/electronic-documents', ['preparation_key' => (string) Str::uuid()])
+            ->assertCreated()->assertJsonPath('data.lines.items.0.service_unit_code', 'ZZ')
+            ->assertJsonPath('data.lines.items.0.service_quantity_nature', 'non_quantifiable')
+            ->assertJsonPath('data.readiness.ready', false);
+        $this->assertContains('service_line_not_supported', $prepared->json('data.readiness.blocking_reasons'));
+        $document = ElectronicDocument::query()->firstOrFail();
+        Sanctum::actingAs(User::factory()->create(['role' => 'billing', 'is_active' => true]));
+        $this->postJson('/api/v1/billing/electronic-documents/'.$document->id.'/issue', ['version' => 1])
+            ->assertStatus(409);
+        $this->assertNull($document->fresh()->series);
+        $this->assertNull($document->fresh()->document_number);
         $this->assertDatabaseCount('electronic_document_attempts', 0);
+        $this->assertDatabaseCount('electronic_document_outbox', 0);
         $this->assertSame('25.00', $order->fresh()->total);
     }
 

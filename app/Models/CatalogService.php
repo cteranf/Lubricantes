@@ -18,6 +18,8 @@ class CatalogService extends Model
         'currency',
         'estimated_duration_minutes',
         'tax_affectation',
+        'unit_code',
+        'quantity_nature',
         'is_active',
     ];
 

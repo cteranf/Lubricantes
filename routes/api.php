@@ -170,6 +170,8 @@ Route::prefix('v1')->group(function () {
             Route::post('/orders/{order}/electronic-documents', [BillingElectronicDocumentController::class, 'prepare'])->name('electronic-documents.prepare');
             Route::get('/electronic-documents/{id}', [BillingElectronicDocumentController::class, 'show'])->whereNumber('id')->name('electronic-documents.show');
             Route::get('/electronic-documents/{id}/readiness', [BillingElectronicDocumentController::class, 'readiness'])->whereNumber('id')->name('electronic-documents.readiness');
+            Route::get('/electronic-documents/{id}/service-spot-assessments', [BillingElectronicDocumentController::class, 'serviceSpotAssessments'])->whereNumber('id')->name('electronic-documents.service-spot-assessments');
+            Route::post('/electronic-documents/{id}/service-lines/{line}/spot-assessments', [BillingElectronicDocumentController::class, 'storeServiceSpotAssessment'])->whereNumber('id')->whereNumber('line')->name('electronic-documents.service-spot-assessments.store');
             Route::get('/electronic-documents/{id}/files/{type}', [BillingElectronicDocumentController::class, 'download'])->whereNumber('id')->whereIn('type', ['xml', 'archive', 'cdr', 'pdf'])->name('electronic-documents.files.download');
             Route::get('/receipt-summaries/eligible', [BillingReceiptSummaryController::class, 'eligible'])->name('receipt-summaries.eligible');
             Route::get('/receipt-summaries', [BillingReceiptSummaryController::class, 'index'])->name('receipt-summaries.index');

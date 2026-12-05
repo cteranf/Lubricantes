@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Admin\SaveCatalogServiceRequest;
 use App\Http\Resources\AdminCatalogServiceResource;
 use App\Models\CatalogService;
+use App\Support\ServiceUnitCatalog;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -48,6 +49,7 @@ class ServiceCatalogController extends Controller
                 'total' => $paginator->total(),
                 'from' => $paginator->firstItem(),
                 'to' => $paginator->lastItem(),
+                'service_units' => ServiceUnitCatalog::UNITS,
             ],
         ]);
     }

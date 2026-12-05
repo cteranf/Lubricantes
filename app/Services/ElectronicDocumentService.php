@@ -11,7 +11,6 @@ use App\Models\Order;
 use App\Models\User;
 use App\Support\AuditEventContract;
 use Illuminate\Database\QueryException;
-use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -92,13 +91,11 @@ class ElectronicDocumentService
                 $profile = BusinessProfile::query()->where('singleton_key', BusinessProfile::SINGLETON_KEY)->first();
                 abort_unless(in_array($order->requested_receipt_type, ['boleta', 'factura'], true), 422, 'El pedido no tiene una solicitud de comprobante boleta o factura que pueda preparar.');
                 $setting = $this->settings();
-                $items = $order->items()->orderBy('id')->get(['id', 'order_id', 'line_type', 'product_name', 'quantity', 'regular_price', 'price', 'subtotal', 'tax_snapshot']);
-                if ($items->contains(fn ($item): bool => ($item->line_type ?? 'product') === 'service')) {
-                    throw new HttpResponseException(response()->json([
-                        'code' => 'service_line_not_supported',
-                        'message' => 'La preparación de documentos electrónicos todavía no admite líneas de servicios. No se creó ningún borrador fiscal.',
-                    ], 422));
-                }
+                $items = $order->items()->orderBy('id')->get([
+                    'id', 'order_id', 'line_type', 'product_name', 'line_name_snapshot', 'line_code_snapshot',
+                    'service_id', 'service_unit_code_snapshot', 'service_quantity_nature_snapshot',
+                    'quantity', 'regular_price', 'price', 'subtotal', 'tax_snapshot',
+                ]);
                 $seller = [
                     'commercial_name' => $profile?->commercial_name,
                     'legal_name' => $profile?->legal_name,
@@ -116,13 +113,18 @@ class ElectronicDocumentService
                     'identity_required' => (bool) $order->requested_identity_required,
                 ];
                 $lines = $items->map(fn ($item): array => [
-                    'name' => $item->product_name,
+                    'order_item_id' => (int) $item->id,
+                    'line_type' => $item->line_type ?: 'product',
+                    'name' => $item->line_name_snapshot ?: $item->product_name,
+                    'code' => $item->line_code_snapshot,
+                    'service_unit_code' => $item->service_unit_code_snapshot,
+                    'service_quantity_nature' => $item->service_quantity_nature_snapshot,
+                    'source' => 'order_item_snapshot',
                     'quantity' => (int) $item->quantity,
                     'regular_unit_price' => $this->moneyValue($item->regular_price),
                     'unit_price' => $this->moneyValue($item->price),
                     'subtotal' => $this->moneyValue($item->subtotal),
                     'tax' => $item->tax_snapshot,
-                    'source' => 'order_item_snapshot',
                 ])->all();
                 $taxStatus = $order->tax_calculation_status ?: 'pending_configuration';
                 $missing = $this->missingFields($seller, $recipient, $lines, $taxStatus, $order->tax_snapshot, $order->requested_receipt_type);

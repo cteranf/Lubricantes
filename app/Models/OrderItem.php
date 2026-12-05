@@ -20,6 +20,8 @@ class OrderItem extends Model
         'product_sku_snapshot',
         'line_name_snapshot',
         'line_code_snapshot',
+        'service_unit_code_snapshot',
+        'service_quantity_nature_snapshot',
         'warehouse_id',
         'quantity',
         'price',

@@ -422,6 +422,8 @@ final class PosSaleService
                         'product_name' => $line['name'],
                         'line_name_snapshot' => $line['name'],
                         'line_code_snapshot' => $line['code'],
+                        'service_unit_code_snapshot' => $line['line_type'] === 'service' ? $line['unit_code'] : null,
+                        'service_quantity_nature_snapshot' => $line['line_type'] === 'service' ? $line['quantity_nature'] : null,
                         'product_sku_snapshot' => $serviceLine ? null : $line['sku'],
                         'warehouse_id' => $serviceLine ? null : $warehouseId,
                         'quantity' => $line['quantity'],
@@ -536,11 +538,15 @@ final class PosSaleService
                 if (! $service || $quantity < 1 || $priceMinor < 1) {
                     throw ValidationException::withMessages(['items' => ['El servicio no está disponible o su precio no es válido.']]);
                 }
+                if ($service->quantity_nature === 'non_quantifiable' && $quantity !== 1) {
+                    throw ValidationException::withMessages(['items' => ["{$service->name}: el servicio no cuantificable debe tener cantidad 1."]]);
+                }
                 $price = $this->money->fromMinor($priceMinor);
                 $lineSubtotalMinor = $priceMinor * $quantity;
                 $subtotalMinor += $lineSubtotalMinor;
                 $line = ['line_type' => 'service', 'service_id' => $serviceId, 'name' => (string) $service->name,
                     'code' => (string) $service->code, 'sku' => null, 'quantity' => $quantity,
+                    'unit_code' => $service->unit_code, 'quantity_nature' => $service->quantity_nature,
                     'regular_price' => $price, 'price' => $price, 'promotion_id' => null,
                     'subtotal' => $this->money->fromMinor($lineSubtotalMinor), 'available_quantity' => null];
                 $taxItems[] = ['line_type' => 'service', 'service' => $service, 'product' => null,

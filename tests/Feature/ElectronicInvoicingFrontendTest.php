@@ -75,6 +75,15 @@ class ElectronicInvoicingFrontendTest extends TestCase
         $this->assertStringContainsString("taxPreview?.status === 'complete'", $checkout);
         $this->assertStringContainsString("taxPreview?.status === 'review_required'", $checkout);
         $this->assertStringContainsString('Se conserva el total comercial mostrado', $checkout);
+        $this->assertStringContainsString('Declaraciones SPOT por línea de servicio', $inbox);
+        $this->assertStringContainsString('No se deduce que la operación completa esté no sujeta', $inbox);
+        $this->assertStringContainsString('no una aprobación de SUNAT', $inbox);
+        $this->assertStringContainsString('authStore.isBilling', $inbox);
+        $this->assertStringContainsString('/service-spot-assessments', $inbox);
+        $this->assertStringContainsString('/spot-assessments', $inbox);
+        $this->assertStringContainsString('spotIdempotencyKeys', $inbox);
+        $this->assertStringContainsString('service_spot_assessment_stale', $inbox);
+        $this->assertStringContainsString('service_line_not_supported', $inbox);
     }
 
     public function test_billing_interface_shows_actual_results_and_does_not_offer_unsupported_beta_queries(): void

@@ -38,6 +38,8 @@ class BillingOrderResource extends JsonResource
                 'line_type' => $item->line_type ?: 'product',
                 'product_name' => $item->line_name_snapshot ?: $item->product_name ?: ($item->relationLoaded('service') ? $item->service?->name : null) ?: 'Artículo no disponible',
                 'code' => $item->getAttribute('line_code_snapshot') ?: $item->getAttribute('product_sku_snapshot') ?: ($item->isServiceLine() && $item->relationLoaded('service') ? $item->service?->code : null),
+                'service_unit_code' => $item->service_unit_code_snapshot,
+                'service_quantity_nature' => $item->service_quantity_nature_snapshot,
                 'quantity' => (int) $item->quantity,
                 'regular_price' => $item->regular_price,
                 'price' => $item->price,

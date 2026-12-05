@@ -55,6 +55,9 @@ class CartController extends Controller
                 if (! $service) {
                     return response()->json(['errors' => ['items' => ['Uno de los servicios ya no está disponible.']]], 422);
                 }
+                if ($service->quantity_nature === 'non_quantifiable' && (int) $item['quantity'] !== 1) {
+                    return response()->json(['errors' => ['items' => ['El servicio no cuantificable debe tener cantidad 1.']]], 422);
+                }
                 $minor = $this->money->toMinor((string) $service->price) * (int) $item['quantity'];
                 $taxItems[] = [
                     'line_type' => 'service', 'service_id' => (int) $service->id,
@@ -68,6 +71,8 @@ class CartController extends Controller
                     'available_quantity' => null, 'requested_quantity' => (int) $item['quantity'],
                     'available' => true, 'regular_price' => (string) $service->price,
                     'applied_price' => (string) $service->price,
+                    'unit_code' => $service->unit_code,
+                    'quantity_nature' => $service->quantity_nature,
                 ];
 
                 continue;

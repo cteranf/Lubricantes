@@ -17,6 +17,10 @@ class AdminCatalogServiceResource extends JsonResource
             'currency' => (string) $this->currency,
             'estimated_duration_minutes' => $this->estimated_duration_minutes === null ? null : (int) $this->estimated_duration_minutes,
             'tax_affectation' => $this->tax_affectation,
+            'unit_code' => $this->unit_code,
+            'unit_label' => $this->unit_code === 'ZZ' ? 'Unidad de servicio (Catálogo 03)' : null,
+            'quantity_nature' => $this->quantity_nature,
+            'unit_pending' => $this->unit_code === null || $this->quantity_nature === null,
             'tax_affectation_label' => match ($this->tax_affectation) {
                 '10' => 'Gravada: operación onerosa',
                 '20' => 'Exonerada: operación onerosa',

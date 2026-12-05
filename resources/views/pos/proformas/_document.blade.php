@@ -57,7 +57,7 @@
                 @if (($line['line_type'] ?? 'product') === 'product' && (float) $line['regular_price'] > (float) $line['price'])
                     <br><span class="muted">Precio regular S/ {{ number_format((float) $line['regular_price'], 2) }} · Promoción aplicada</span>
                 @endif
-            </td><td>{{ $line['quantity'] }}</td><td>
+            </td><td>{{ $line['quantity'] }}{{ ($line['line_type'] ?? 'product') === 'service' ? ' '.($line['unit_code'] ?? 'unidad pendiente') : '' }}</td><td>
                 @if (($line['line_type'] ?? 'product') === 'product' && (float) $line['regular_price'] > (float) $line['price'])
                     <del>S/ {{ number_format((float) $line['regular_price'], 2) }}</del><br>
                 @endif
@@ -67,7 +67,7 @@
         </tbody></table>
     @else
         @foreach ($quote['lines'] as $line)
-            <div class="line" style="border-bottom:1px dashed #94a3b8;padding:7px 0"><strong>{{ ($line['line_type'] ?? 'product') === 'service' ? 'Servicio: ' : 'Producto: ' }}{{ $line['name'] }}</strong><br><span class="muted">{{ ($line['line_type'] ?? 'product') === 'service' ? 'Código' : 'SKU' }} {{ $line['code'] ?? $line['sku'] ?? 'No registrado' }} · {{ $line['quantity'] }} × S/ {{ number_format((float) $line['price'], 2) }}</span>
+            <div class="line" style="border-bottom:1px dashed #94a3b8;padding:7px 0"><strong>{{ ($line['line_type'] ?? 'product') === 'service' ? 'Servicio: ' : 'Producto: ' }}{{ $line['name'] }}</strong><br><span class="muted">{{ ($line['line_type'] ?? 'product') === 'service' ? 'Código' : 'SKU' }} {{ $line['code'] ?? $line['sku'] ?? 'No registrado' }} · {{ $line['quantity'] }}{{ ($line['line_type'] ?? 'product') === 'service' ? ' '.($line['unit_code'] ?? 'unidad pendiente') : '' }} × S/ {{ number_format((float) $line['price'], 2) }}</span>
                 @if (($line['line_type'] ?? 'product') === 'product' && (float) $line['regular_price'] > (float) $line['price'])
                     <br><del>S/ {{ number_format((float) $line['regular_price'], 2) }}</del> · Promoción aplicada
                 @endif

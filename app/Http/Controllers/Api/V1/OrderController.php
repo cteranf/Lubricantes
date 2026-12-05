@@ -320,10 +320,13 @@ class OrderController extends Controller
                         if (! $service) {
                             throw ValidationException::withMessages(['items' => ['Uno de los servicios ya no está disponible.']]);
                         }
+                        if ($service->quantity_nature === 'non_quantifiable' && (int) $requestedItem['quantity'] !== 1) {
+                            throw ValidationException::withMessages(['items' => ["{$service->name}: el servicio no cuantificable debe tener cantidad 1."]]);
+                        }
                         $price = (string) $service->price;
                         $lineSubtotal = $this->money->fromMinor($this->money->toMinor($price) * $requestedItem['quantity']);
                         $subtotalMinor += $this->money->toMinor($lineSubtotal);
-                        $itemsToCreate[] = ['line_type' => 'service', 'service' => $service, 'product' => null, 'quantity' => $requestedItem['quantity'], 'price' => $price, 'regular_price' => $price, 'promotion_id' => null, 'subtotal' => $lineSubtotal];
+                        $itemsToCreate[] = ['line_type' => 'service', 'service' => $service, 'product' => null, 'quantity' => $requestedItem['quantity'], 'price' => $price, 'regular_price' => $price, 'promotion_id' => null, 'subtotal' => $lineSubtotal, 'unit_code' => $service->unit_code, 'quantity_nature' => $service->quantity_nature];
 
                         continue;
                     }
@@ -371,6 +374,8 @@ class OrderController extends Controller
                         'price' => (string) $item['price'],
                         'subtotal' => (string) $item['subtotal'],
                         'tax_affectation' => $item['line_type'] === 'product' ? $item['product']->tax_affectation : $item['service']->tax_affectation,
+                        'service_unit_code' => $item['line_type'] === 'service' ? $item['service']->unit_code : null,
+                        'service_quantity_nature' => $item['line_type'] === 'service' ? $item['service']->quantity_nature : null,
                     ], $itemsToCreate),
                     'shipping_amount' => $shippingAmount,
                     'tax_snapshot' => $taxSnapshot,
@@ -406,6 +411,8 @@ class OrderController extends Controller
                         'regular_price' => (string) $item['regular_price'],
                         'price' => (string) $item['price'],
                         'promotion_id' => $item['promotion_id'],
+                        'service_unit_code' => $item['line_type'] === 'service' ? $item['service']->unit_code : null,
+                        'service_quantity_nature' => $item['line_type'] === 'service' ? $item['service']->quantity_nature : null,
                     ], $itemsToCreate),
                 ];
                 if (isset($data['expected_total'])) {
@@ -527,6 +534,8 @@ class OrderController extends Controller
                         'product_name' => $itemData['product']?->name ?? $itemData['service']->name,
                         'line_name_snapshot' => $itemData['product']?->name ?? $itemData['service']->name,
                         'line_code_snapshot' => $itemData['product']?->sku ?? $itemData['service']->code,
+                        'service_unit_code_snapshot' => $itemData['service']?->unit_code,
+                        'service_quantity_nature_snapshot' => $itemData['service']?->quantity_nature,
                         'product_sku_snapshot' => $itemData['product']?->sku,
                         'quantity' => $itemData['quantity'], 'regular_price' => $itemData['regular_price'],
                         'promotion_id' => $itemData['promotion_id'], 'price' => $itemData['price'], 'subtotal' => $itemData['subtotal'],

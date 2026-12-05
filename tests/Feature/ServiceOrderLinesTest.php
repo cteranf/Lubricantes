@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\Branch;
 use App\Models\CatalogService;
+use App\Models\ElectronicDocument;
 use App\Models\InventoryMovement;
 use App\Models\InventoryReservation;
 use App\Models\Order;
@@ -14,9 +15,11 @@ use App\Models\PaymentRefund;
 use App\Models\PaymentTransaction;
 use App\Models\Product;
 use App\Models\ProductPromotion;
+use App\Models\ServiceSpotAssessment;
 use App\Models\User;
 use App\Models\WarehouseInventory;
 use App\Services\CommercialOrderPdfService;
+use App\Services\ElectronicInvoiceEligibility;
 use App\Services\InventoryReservationExpirationService;
 use App\Services\InventoryService;
 use App\Services\TreasuryPaymentRefundService;
@@ -36,6 +39,7 @@ class ServiceOrderLinesTest extends TestCase
         $customer = User::factory()->create(['role' => 'customer', 'is_active' => true]);
         $branch = $this->branch();
         $service = $this->service('CAMBIO-ACEITE', 'Diagnóstico de alineación', '89.90');
+        $service->forceFill(['unit_code' => 'ZZ', 'quantity_nature' => 'quantifiable'])->save();
         Sanctum::actingAs($customer);
 
         $cart = $this->postJson('/api/v1/cart', ['items' => [[
@@ -58,6 +62,8 @@ class ServiceOrderLinesTest extends TestCase
         $this->assertSame((int) $service->id, (int) $order->items->sole()->service_id);
         $this->assertSame('Diagnóstico de alineación', $order->items->sole()->line_name_snapshot);
         $this->assertSame('CAMBIO-ACEITE', $order->items->sole()->line_code_snapshot);
+        $this->assertSame('ZZ', $order->items->sole()->service_unit_code_snapshot);
+        $this->assertSame('quantifiable', $order->items->sole()->service_quantity_nature_snapshot);
         $this->assertNull($order->reserved_until);
         $this->assertSame('0', (string) InventoryReservation::where('order_id', $order->id)->count());
         $this->assertSame('0', (string) InventoryMovement::where('reference_type', 'order')->where('reference_id', (string) $order->id)->count());
@@ -113,6 +119,29 @@ class ServiceOrderLinesTest extends TestCase
         $this->assertStringContainsString('Producto o servicio', file_get_contents(resource_path('views/commercial-documents/order-summary.blade.php')));
         $this->writePdfArtifact('SERVICE_ONLY_SUMMARY_PDF_OUTPUT', $summaryPdf);
         $this->writePdfArtifact('SERVICE_ONLY_CONSTANCY_PDF_OUTPUT', $constancyPdf);
+    }
+
+    public function test_non_quantifiable_service_quantity_must_be_one_and_legacy_unitless_service_remains_commercially_sellable(): void
+    {
+        $customer = User::factory()->create(['role' => 'customer', 'is_active' => true]);
+        $branch = $this->branch();
+        $unitless = $this->service('LEGACY-UNITLESS', 'Servicio histórico sin unidad', '22.00');
+        $nonQuantifiable = $this->service('NO-CUANTIFICABLE', 'Diagnóstico integral', '70.00');
+        $nonQuantifiable->forceFill(['unit_code' => 'ZZ', 'quantity_nature' => 'non_quantifiable'])->save();
+        Sanctum::actingAs($customer);
+
+        $this->postJson('/api/v1/orders', [
+            'checkout_token' => (string) Str::uuid(), 'delivery_type' => 'pickup', 'pickup_branch_id' => $branch->id,
+            'payment_method' => 'transferencia', 'items' => [['line_type' => 'service', 'service_id' => $nonQuantifiable->id, 'quantity' => 2]],
+        ])->assertUnprocessable()->assertJsonValidationErrors('items');
+
+        $created = $this->postJson('/api/v1/orders', [
+            'checkout_token' => (string) Str::uuid(), 'delivery_type' => 'pickup', 'pickup_branch_id' => $branch->id,
+            'payment_method' => 'transferencia', 'items' => [['line_type' => 'service', 'service_id' => $unitless->id, 'quantity' => 1]],
+        ])->assertCreated();
+        $item = OrderItem::query()->where('order_id', $created->json('id'))->sole();
+        $this->assertNull($item->service_unit_code_snapshot);
+        $this->assertNull($item->service_quantity_nature_snapshot);
     }
 
     public function test_service_only_order_can_be_operationally_cancelled_then_refunded_once_by_treasury(): void
@@ -467,11 +496,12 @@ class ServiceOrderLinesTest extends TestCase
             ->assertJsonPath('meta.total', 0);
     }
 
-    public function test_billing_refuses_to_create_electronic_draft_for_service_lines(): void
+    public function test_billing_prepares_service_draft_with_unit_snapshot_but_keeps_fiscal_generation_blocked(): void
     {
         config(['electronic_invoicing.enabled' => true]);
         $customer = User::factory()->create(['role' => 'customer', 'is_active' => true]);
         $service = $this->service('DIAGNOSTICO', 'Diagnóstico básico', '40.00');
+        $service->forceFill(['unit_code' => 'ZZ', 'quantity_nature' => 'non_quantifiable'])->save();
         $branch = $this->branch();
         Sanctum::actingAs($customer);
         $created = $this->postJson('/api/v1/orders', [
@@ -481,15 +511,155 @@ class ServiceOrderLinesTest extends TestCase
         $order = Order::findOrFail($created->json('id'));
         $order->forceFill(['requested_receipt_type' => 'boleta'])->save();
 
-        Sanctum::actingAs(User::factory()->create(['role' => 'billing', 'is_active' => true]));
-        $this->postJson('/api/v1/billing/orders/'.$order->id.'/electronic-documents', ['preparation_key' => (string) Str::uuid()])
-            ->assertUnprocessable()
-            ->assertExactJson(['message' => 'La preparación de documentos electrónicos todavía no admite líneas de servicios. No se creó ningún borrador fiscal.']);
-
-        $this->assertDatabaseCount('electronic_documents', 0);
-        $this->assertDatabaseCount('electronic_document_events', 0);
+        config(['electronic_invoicing.enabled' => true]);
+        $billing = User::factory()->create(['role' => 'billing', 'is_active' => true]);
+        Sanctum::actingAs($billing);
+        $prepared = $this->postJson('/api/v1/billing/orders/'.$order->id.'/electronic-documents', ['preparation_key' => (string) Str::uuid()])
+            ->assertCreated()->assertJsonPath('data.lines.items.0.line_type', 'service')
+            ->assertJsonPath('data.lines.items.0.service_unit_code', 'ZZ')
+            ->assertJsonPath('data.lines.items.0.service_quantity_nature', 'non_quantifiable');
+        $documentId = $prepared->json('data.id');
+        $this->assertContains('service_line_not_supported', $prepared->json('data.readiness.blocking_reasons'));
+        $this->assertContains('service_spot_assessment_required', $prepared->json('data.readiness.blocking_reasons'));
+        $this->assertNull($prepared->json('data.series'));
+        $this->assertDatabaseCount('electronic_documents', 1);
+        $this->assertDatabaseCount('electronic_document_events', 1);
         $this->assertDatabaseCount('electronic_document_attempts', 0);
         $this->assertSame('40.00', $order->fresh()->total);
+
+        $line = $order->items()->sole();
+        $initialReadiness = $this->getJson('/api/v1/billing/electronic-documents/'.$documentId.'/readiness')->assertOk();
+        $this->assertContains('service_line_not_supported', $initialReadiness->json('data.blocking_reasons'));
+        $this->assertContains('service_spot_assessment_required', $initialReadiness->json('data.blocking_reasons'));
+        $assessmentInput = [
+            'document_version' => 1,
+            'idempotency_key' => (string) Str::uuid(),
+            'outcome' => 'not_subject',
+            'rationale' => 'Evaluación sintética documentada para QA.',
+            'evidence_reference' => 'EXP-QA-2026-01',
+        ];
+        $this->postJson("/api/v1/billing/electronic-documents/{$documentId}/service-lines/{$line->id}/spot-assessments", [...$assessmentInput, 'outcome' => 'other'])
+            ->assertUnprocessable()->assertJsonValidationErrors('outcome');
+        $this->assertDatabaseCount('service_spot_assessments', 0);
+        $assessment = $this->postJson("/api/v1/billing/electronic-documents/{$documentId}/service-lines/{$line->id}/spot-assessments", $assessmentInput)
+            ->assertOk()->assertJsonPath('data.outcome', 'not_subject')->assertJsonPath('data.version', 1)
+            ->assertJsonPath('data.applicable_to_current_snapshot', true);
+        $this->assertDatabaseCount('service_spot_assessments', 1);
+        $storedAssessment = ServiceSpotAssessment::query()->findOrFail($assessment->json('data.id'));
+        $document = ElectronicDocument::query()->findOrFail($documentId);
+        $this->assertCount(1, $storedAssessment->operation_snapshot['lines']);
+        $this->assertSame((int) $line->id, $storedAssessment->operation_snapshot['evaluated_line_id']);
+        $this->assertSame($document->recipient_snapshot, $storedAssessment->operation_snapshot['recipient']);
+        $this->postJson("/api/v1/billing/electronic-documents/{$documentId}/service-lines/{$line->id}/spot-assessments", $assessmentInput)
+            ->assertOk()->assertJsonPath('data.id', $assessment->json('data.id'));
+        $this->assertDatabaseCount('service_spot_assessments', 1);
+
+        $this->putJson('/api/v1/billing/electronic-documents/'.$documentId, [
+            'version' => 1,
+            'recipient' => ['name' => 'Receptor actualizado'],
+        ])->assertOk();
+        $history = $this->getJson("/api/v1/billing/electronic-documents/{$documentId}/service-spot-assessments")->assertOk();
+        $this->assertFalse($history->json('data.0.applicable_to_current_snapshot'));
+        $this->assertContains('service_spot_assessment_stale', app(ElectronicInvoiceEligibility::class)->reasons($document->fresh(), $order->fresh()));
+        $secondInput = [...$assessmentInput, 'document_version' => 2, 'idempotency_key' => (string) Str::uuid(), 'outcome' => 'subject'];
+        $secondAssessment = $this->postJson("/api/v1/billing/electronic-documents/{$documentId}/service-lines/{$line->id}/spot-assessments", $secondInput)
+            ->assertOk()->assertJsonPath('data.version', 2)->assertJsonPath('data.outcome', 'subject')
+            ->assertJsonPath('data.applicable_to_current_snapshot', true);
+        $this->assertDatabaseCount('service_spot_assessments', 2);
+        $this->postJson("/api/v1/billing/electronic-documents/{$documentId}/service-lines/{$line->id}/spot-assessments", [...$assessmentInput, 'rationale' => 'Fundamento diferente para mismo idempotency key.'])
+            ->assertStatus(409);
+
+        foreach ([['admin', true], ['treasury', true], ['customer', true], ['billing', false]] as [$role, $active]) {
+            Sanctum::actingAs(User::factory()->create(['role' => $role, 'is_active' => $active]));
+            $this->getJson("/api/v1/billing/electronic-documents/{$documentId}/service-spot-assessments")->assertForbidden();
+            $this->postJson("/api/v1/billing/electronic-documents/{$documentId}/service-lines/{$line->id}/spot-assessments", $assessmentInput)->assertForbidden();
+        }
+        Sanctum::actingAs($billing);
+        $readyAfterAssessment = $this->getJson('/api/v1/billing/electronic-documents/'.$documentId.'/readiness')->assertOk();
+        $this->assertContains('service_line_not_supported', $readyAfterAssessment->json('data.blocking_reasons'));
+        $this->assertNotContains('service_spot_assessment_stale', $readyAfterAssessment->json('data.blocking_reasons'));
+        $this->assertContains('service_spot_subject_not_supported', app(ElectronicInvoiceEligibility::class)->reasons($document->fresh(), $order->fresh()));
+        Sanctum::actingAs($customer);
+        $this->getJson('/api/v1/orders/'.$order->id.'/tracking')->assertOk()
+            ->assertDontSee('EXP-QA-2026-01')->assertDontSee('Evaluación sintética documentada para QA.');
+        Sanctum::actingAs($billing);
+        try {
+            DB::table('service_spot_assessments')->where('id', $assessment->json('data.id'))->update(['rationale' => 'alteración masiva']);
+            $this->fail('La restricción de base debe impedir cambios masivos al historial SPOT.');
+        } catch (QueryException) {
+            $this->assertDatabaseHas('service_spot_assessments', ['id' => $assessment->json('data.id'), 'rationale' => 'Evaluación sintética documentada para QA.']);
+        }
+        try {
+            DB::table('service_spot_assessments')->where('id', $assessment->json('data.id'))->delete();
+            $this->fail('La restricción de base debe impedir borrar el historial SPOT.');
+        } catch (QueryException) {
+            $this->assertDatabaseCount('service_spot_assessments', 2);
+        }
+        $this->postJson('/api/v1/billing/electronic-documents/'.$documentId.'/issue', ['version' => 2])->assertStatus(409);
+        $this->assertNull($document->fresh()->series);
+        $this->assertNull($document->fresh()->document_number);
+        $this->assertDatabaseCount('electronic_document_attempts', 0);
+        $this->assertDatabaseCount('electronic_document_outbox', 0);
+        $this->assertDatabaseCount('electronic_document_events', 4);
+    }
+
+    public function test_not_subject_declarations_for_every_service_line_do_not_conclude_the_whole_operation_is_not_subject(): void
+    {
+        config(['electronic_invoicing.enabled' => true]);
+        $customer = User::factory()->create(['role' => 'customer', 'is_active' => true]);
+        $branch = $this->branch();
+        $services = [
+            $this->service('SPOT-ONE', 'Servicio SPOT uno', '40.00'),
+            $this->service('SPOT-TWO', 'Servicio SPOT dos', '60.00'),
+        ];
+        foreach ($services as $service) {
+            $service->forceFill(['unit_code' => 'ZZ', 'quantity_nature' => 'quantifiable'])->save();
+        }
+
+        Sanctum::actingAs($customer);
+        $created = $this->postJson('/api/v1/orders', [
+            'checkout_token' => (string) Str::uuid(),
+            'delivery_type' => 'pickup',
+            'pickup_branch_id' => $branch->id,
+            'payment_method' => 'transferencia',
+            'items' => collect($services)->map(fn (CatalogService $service): array => [
+                'line_type' => 'service', 'service_id' => $service->id, 'quantity' => 1,
+            ])->all(),
+        ])->assertCreated();
+        $order = Order::query()->findOrFail($created->json('id'));
+        $order->forceFill(['requested_receipt_type' => 'boleta'])->save();
+
+        $billing = User::factory()->create(['role' => 'billing', 'is_active' => true]);
+        Sanctum::actingAs($billing);
+        $prepared = $this->postJson('/api/v1/billing/orders/'.$order->id.'/electronic-documents', [
+            'preparation_key' => (string) Str::uuid(),
+        ])->assertCreated();
+        $documentId = $prepared->json('data.id');
+        $this->assertCount(2, $prepared->json('data.lines.items'));
+
+        foreach ($order->items as $line) {
+            $this->postJson("/api/v1/billing/electronic-documents/{$documentId}/service-lines/{$line->id}/spot-assessments", [
+                'document_version' => $prepared->json('data.version'),
+                'idempotency_key' => (string) Str::uuid(),
+                'outcome' => 'not_subject',
+                'rationale' => 'Declaración sintética por línea para QA.',
+                'evidence_reference' => null,
+            ])->assertOk()->assertJsonPath('data.outcome', 'not_subject')
+                ->assertJsonPath('data.applicable_to_current_snapshot', true);
+        }
+
+        $readiness = $this->getJson('/api/v1/billing/electronic-documents/'.$documentId.'/readiness')->assertOk();
+        $blockingReasons = $readiness->json('data.blocking_reasons');
+        $this->assertContains('service_line_not_supported', $blockingReasons);
+        $this->assertNotContains('service_spot_assessment_required', $blockingReasons);
+        $this->assertSame(['service_line_not_supported'], collect($blockingReasons)
+            ->filter(fn (string $reason): bool => str_starts_with($reason, 'service_spot_') || $reason === 'service_line_not_supported')
+            ->unique()->values()->all());
+        $this->assertNull($readiness->json('data.series'));
+        $this->assertNull($readiness->json('data.document_number'));
+        $this->assertDatabaseCount('service_spot_assessments', 2);
+        $this->assertDatabaseCount('electronic_document_attempts', 0);
+        $this->assertDatabaseCount('electronic_document_outbox', 0);
     }
 
     private function serviceRefundOrderSnapshot(Order $order): array

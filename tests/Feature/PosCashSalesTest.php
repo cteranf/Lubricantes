@@ -35,7 +35,7 @@ class PosCashSalesTest extends TestCase
     public function test_service_only_pos_sale_records_pending_execution_without_inventory_effects(): void
     {
         [$cashier, , $session, $warehouse, $product] = $this->cashierSessionWithProduct(4);
-        $service = CatalogService::query()->create(['code' => 'POS-SERVICE-QA', 'normalized_code' => 'POS-SERVICE-QA', 'name' => 'Alineamiento POS QA', 'price' => '35.00', 'currency' => 'PEN', 'tax_affectation' => '20', 'is_active' => true]);
+        $service = CatalogService::query()->create(['code' => 'POS-SERVICE-QA', 'normalized_code' => 'POS-SERVICE-QA', 'name' => 'Alineamiento POS QA', 'price' => '35.00', 'currency' => 'PEN', 'tax_affectation' => '20', 'unit_code' => 'ZZ', 'quantity_nature' => 'non_quantifiable', 'is_active' => true]);
         $balance = WarehouseInventory::query()->where('warehouse_id', $warehouse->id)->where('product_id', $product->id)->firstOrFail();
         $stockBefore = (int) $product->fresh()->stock;
         $physicalBefore = (int) $balance->quantity;
@@ -65,6 +65,8 @@ class PosCashSalesTest extends TestCase
         $this->assertNull($order->business_tax_profile_version_id);
         $item = OrderItem::query()->where('order_id', $orderId)->sole();
         $this->assertDatabaseHas('order_items', ['id' => $item->id, 'line_type' => 'service', 'service_id' => $service->id, 'product_id' => null, 'warehouse_id' => null, 'line_name_snapshot' => $service->name, 'line_code_snapshot' => $service->code]);
+        $this->assertSame('ZZ', $item->service_unit_code_snapshot);
+        $this->assertSame('non_quantifiable', $item->service_quantity_nature_snapshot);
         $this->assertDatabaseHas('order_service_execution_events', ['order_item_id' => $item->id, 'to_status' => OrderServiceExecutionEvent::NOT_STARTED, 'event_type' => 'registered_at_checkout']);
         $this->assertSame(0, InventoryMovement::query()->where('reference_type', 'pos_sale')->count());
         $this->assertSame(1, PaymentTransaction::query()->where('order_id', $orderId)->where('status', PaymentTransaction::APPROVED)->count());

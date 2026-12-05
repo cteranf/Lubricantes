@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\ElectronicDocument;
 use App\Models\Order;
+use App\Models\ServiceSpotAssessment;
 
 class ElectronicInvoiceEligibility
 {
@@ -47,7 +48,39 @@ class ElectronicInvoiceEligibility
         if ($lines === []) {
             $reasons[] = 'lines_missing';
         }
+        $serviceLineIds = collect($lines)->filter(fn (array $line): bool => ($line['line_type'] ?? 'product') === 'service')
+            ->pluck('order_item_id')->filter()->map(fn ($id): int => (int) $id)->unique()->values();
+        $spotAssessments = $serviceLineIds->isEmpty() ? collect() : ServiceSpotAssessment::query()
+            ->where('electronic_document_id', $document->id)
+            ->whereIn('order_item_id', $serviceLineIds)
+            ->orderBy('version')
+            ->get()
+            ->groupBy('order_item_id')
+            ->map(fn ($versions) => $versions->last());
         foreach ($lines as $line) {
+            if (($line['line_type'] ?? 'product') === 'service') {
+                $reasons[] = 'service_line_not_supported';
+                if (! in_array($line['service_unit_code'] ?? null, ['ZZ'], true)
+                    || ! in_array($line['service_quantity_nature'] ?? null, ['quantifiable', 'non_quantifiable'], true)
+                    || (($line['service_quantity_nature'] ?? null) === 'non_quantifiable' && (int) ($line['quantity'] ?? 0) !== 1)) {
+                    $reasons[] = 'service_unit_snapshot_missing';
+                }
+                $assessment = isset($line['order_item_id']) ? $spotAssessments->get((int) $line['order_item_id']) : null;
+                if (! $assessment || ! isset($line['order_item_id'])) {
+                    $reasons[] = 'service_spot_assessment_required';
+                } else {
+                    $spot = app(ServiceSpotAssessmentService::class);
+                    $current = $document->status === 'draft'
+                        && hash_equals($assessment->operation_fingerprint, $spot->currentFingerprint($document, (int) $line['order_item_id']));
+                    if (! $current) {
+                        $reasons[] = 'service_spot_assessment_stale';
+                    } elseif ($assessment->outcome === 'indeterminate') {
+                        $reasons[] = 'service_spot_treatment_unresolved';
+                    } elseif ($assessment->outcome === 'subject') {
+                        $reasons[] = 'service_spot_subject_not_supported';
+                    }
+                }
+            }
             $lineTax = $line['tax'] ?? [];
             if (($lineTax['calculation_status'] ?? null) !== 'complete'
                 || ! in_array($lineTax['tax_affectation']['code'] ?? null, ['10', '20', '30'], true)

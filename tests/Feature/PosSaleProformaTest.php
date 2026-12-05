@@ -28,7 +28,7 @@ class PosSaleProformaTest extends TestCase
     public function test_mixed_proforma_snapshots_service_and_promotional_product_without_sale_effects(): void
     {
         [$cashier, $session, $product, $balance] = $this->cashierSession();
-        $service = CatalogService::query()->create(['code' => 'PROFORMA-SVC-QA', 'normalized_code' => 'PROFORMA-SVC-QA', 'name' => 'Cambio de filtro ágil', 'price' => '25.00', 'currency' => 'PEN', 'is_active' => true]);
+        $service = CatalogService::query()->create(['code' => 'PROFORMA-SVC-QA', 'normalized_code' => 'PROFORMA-SVC-QA', 'name' => 'Cambio de filtro ágil', 'price' => '25.00', 'currency' => 'PEN', 'unit_code' => 'ZZ', 'quantity_nature' => 'quantifiable', 'is_active' => true]);
         ProductPromotion::query()->create(['product_id' => $product->id, 'promotion_price' => '8.00', 'starts_at' => now()->subMinute(), 'ends_at' => now()->addHour(), 'is_active' => true]);
         Sanctum::actingAs($cashier);
         $created = $this->postJson("/api/v1/pos/sessions/{$session->id}/sales", [
@@ -49,6 +49,8 @@ class PosSaleProformaTest extends TestCase
         ])->assertCreated()->assertJsonPath('data.snapshot.quote.lines.0.line_type', 'product')
             ->assertJsonPath('data.snapshot.quote.lines.0.price', '8.00')
             ->assertJsonPath('data.snapshot.quote.lines.1.line_type', 'service')
+            ->assertJsonPath('data.snapshot.quote.lines.1.unit_code', 'ZZ')
+            ->assertJsonPath('data.snapshot.quote.lines.1.quantity_nature', 'quantifiable')
             ->assertJsonPath('data.snapshot.quote.total', '41.00');
         $proformaId = (int) $proforma->json('data.id');
         $product->update(['price' => '15.00']);
@@ -57,7 +59,7 @@ class PosSaleProformaTest extends TestCase
         foreach (['a4', '80mm', '58mm'] as $format) {
             $preview = $this->get("/api/v1/pos/proformas/{$proformaId}/preview?format={$format}")->assertOk()
                 ->assertSeeText('Producto: '.$product->name)->assertSeeText('Servicio: Cambio de filtro ágil')
-                ->assertSee('Promoción aplicada')->assertSee('S/ 41.00')->assertDontSee('Servicio renombrado');
+                ->assertSee('Promoción aplicada')->assertSee('ZZ')->assertSee('S/ 41.00')->assertDontSee('Servicio renombrado');
             $pdf = $this->get("/api/v1/pos/proformas/{$proformaId}/pdf?format={$format}")->assertOk()->getContent();
             $this->assertStringStartsWith('%PDF', $pdf);
             $this->assertStringContainsString('Proforma', $preview->getContent());

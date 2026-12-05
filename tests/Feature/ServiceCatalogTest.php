@@ -26,12 +26,16 @@ class ServiceCatalogTest extends TestCase
             'price' => '125.90',
             'estimated_duration_minutes' => 45,
             'tax_affectation' => '10',
+            'unit_code' => 'ZZ',
+            'quantity_nature' => 'quantifiable',
         ])->assertCreated()
             ->assertJsonPath('code', 'OIL-CHANGE-01')
             ->assertJsonPath('price', '125.90')
             ->assertJsonPath('currency', 'PEN')
             ->assertJsonPath('estimated_duration_minutes', 45)
             ->assertJsonPath('tax_affectation', '10')
+            ->assertJsonPath('unit_code', 'ZZ')
+            ->assertJsonPath('quantity_nature', 'quantifiable')
             ->assertJsonPath('is_active', true);
 
         $id = $created->json('id');
@@ -61,10 +65,10 @@ class ServiceCatalogTest extends TestCase
     public function test_service_code_is_normalized_and_database_unique_index_protects_racing_writes(): void
     {
         Sanctum::actingAs(User::factory()->create(['role' => 'admin', 'is_active' => true]));
-        $this->postJson('/api/v1/admin/services', ['code' => 'diag-1', 'name' => 'Diagnóstico', 'price' => '25.00'])
+        $this->postJson('/api/v1/admin/services', ['code' => 'diag-1', 'name' => 'Diagnóstico', 'price' => '25.00', 'unit_code' => 'ZZ', 'quantity_nature' => 'quantifiable'])
             ->assertCreated()->assertJsonPath('code', 'DIAG-1');
 
-        $this->postJson('/api/v1/admin/services', ['code' => ' DIAG-1 ', 'name' => 'Otro nombre', 'price' => '30.00'])
+        $this->postJson('/api/v1/admin/services', ['code' => ' DIAG-1 ', 'name' => 'Otro nombre', 'price' => '30.00', 'unit_code' => 'ZZ', 'quantity_nature' => 'quantifiable'])
             ->assertUnprocessable()->assertJsonValidationErrors('code');
 
         try {
@@ -96,10 +100,37 @@ class ServiceCatalogTest extends TestCase
             ->assertUnprocessable()->assertJsonValidationErrors('price');
         $this->postJson('/api/v1/admin/services', ['code' => 'BAD-TAX', 'name' => 'Clasificación inválida', 'price' => '10.00', 'tax_affectation' => '99'])
             ->assertUnprocessable()->assertJsonValidationErrors('tax_affectation');
+        $this->postJson('/api/v1/admin/services', ['code' => 'BAD-UNIT', 'name' => 'Unidad inválida', 'price' => '10.00', 'unit_code' => 'NIU', 'quantity_nature' => 'quantifiable'])
+            ->assertUnprocessable()->assertJsonValidationErrors('unit_code');
+        $this->postJson('/api/v1/admin/services', ['code' => 'NO-NATURE', 'name' => 'Naturaleza faltante', 'price' => '10.00', 'unit_code' => 'ZZ'])
+            ->assertUnprocessable()->assertJsonValidationErrors('quantity_nature');
 
-        $this->postJson('/api/v1/admin/services', ['code' => 'UNTAXED', 'name' => 'Sin clasificación', 'price' => '10.50'])
+        $this->postJson('/api/v1/admin/services', ['code' => 'UNTAXED', 'name' => 'Sin clasificación', 'price' => '10.50', 'unit_code' => 'ZZ', 'quantity_nature' => 'quantifiable'])
             ->assertCreated()->assertJsonPath('tax_affectation', null)->assertJsonPath('tax_affectation_label', null);
         $this->assertDatabaseCount('services', 1);
+    }
+
+    public function test_database_rejects_inconsistent_service_unit_definition_while_legacy_null_remains_valid(): void
+    {
+        $legacy = CatalogService::query()->create([
+            'code' => 'LEGACY-UNIT-PENDING', 'normalized_code' => 'LEGACY-UNIT-PENDING',
+            'name' => 'Servicio legado sin unidad', 'price' => '10.00', 'currency' => 'PEN', 'is_active' => true,
+        ]);
+        $this->assertNull($legacy->unit_code);
+        $this->assertNull($legacy->quantity_nature);
+
+        try {
+            DB::table('services')->where('id', $legacy->id)->update(['unit_code' => 'ZZ', 'quantity_nature' => null]);
+            $this->fail('La base debe requerir unidad y naturaleza como un par coherente.');
+        } catch (QueryException) {
+            $this->assertDatabaseHas('services', ['id' => $legacy->id, 'unit_code' => null, 'quantity_nature' => null]);
+        }
+        try {
+            DB::table('services')->where('id', $legacy->id)->update(['unit_code' => 'NIU', 'quantity_nature' => 'quantifiable']);
+            $this->fail('La base debe rechazar códigos que no pertenezcan al subconjunto verificado para servicios.');
+        } catch (QueryException) {
+            $this->assertDatabaseHas('services', ['id' => $legacy->id, 'unit_code' => null, 'quantity_nature' => null]);
+        }
     }
 
     public function test_admin_list_search_status_filter_and_server_pagination_are_composed(): void
