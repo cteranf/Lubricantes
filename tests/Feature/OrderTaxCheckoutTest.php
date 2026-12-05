@@ -4,6 +4,8 @@ namespace Tests\Feature;
 
 use App\Models\Branch;
 use App\Models\BusinessTaxConfiguration;
+use App\Models\BusinessTaxProfileControl;
+use App\Models\BusinessTaxProfileVersion;
 use App\Models\Order;
 use App\Models\Product;
 use App\Models\ShippingRate;
@@ -87,7 +89,69 @@ class OrderTaxCheckoutTest extends TestCase
         $order = Order::findOrFail($response->json('id'));
         $this->assertSame('25.00', $order->total);
         $this->assertSame('pending_configuration', $order->tax_snapshot['status']);
+        $this->assertSame('unconfigured', $order->tax_profile_snapshot['declaration_status']);
+        $this->assertSame('not_assessed', $order->tax_profile_snapshot['eligibility_status']);
+        $this->assertNull($order->business_tax_profile_version_id);
+        $this->assertNotNull($order->tax_profile_resolved_at);
+        $this->assertSame(config('app.timezone'), $order->tax_profile_snapshot['timezone']);
         $this->assertDatabaseCount('inventory_reservations', 1);
+    }
+
+    public function test_web_quote_rejects_a_changed_tax_profile_and_idempotent_replay_keeps_the_original_snapshot(): void
+    {
+        config(['app.timezone' => 'America/Lima']);
+        $customer = User::factory()->create(['role' => 'customer', 'is_active' => true]);
+        $actor = User::factory()->create(['role' => 'admin', 'is_active' => true]);
+        Sanctum::actingAs($customer);
+        $product = $this->product('Aceite con perfil QA', 'TAX-PROFILE-WEB', '118.00', '10');
+        app(InventoryService::class)->initializeProduct($product, 5, app(InventoryService::class)->defaultWarehouse());
+        $branch = $this->branch();
+        $this->recordProfileVersion($actor, 1, 'rer', 'initial_declaration');
+
+        $tomorrow = now('America/Lima')->addDay()->toDateString();
+        $this->recordProfileVersion($actor, 2, 'general', 'regime_change', $tomorrow);
+        $futureEffectiveQuote = $this->postJson('/api/v1/cart', [
+            'items' => [['product_id' => $product->id, 'quantity' => 1]], 'shipping_amount' => '0.00',
+        ])->assertOk();
+        $futureScheduledOrder = $this->postJson('/api/v1/orders', [
+            'checkout_token' => (string) Str::uuid(), 'delivery_type' => 'pickup', 'pickup_branch_id' => $branch->id,
+            'payment_method' => 'transferencia', 'expected_total' => '118.00',
+            'tax_quote_token' => $futureEffectiveQuote->json('tax_quote_token'),
+            'items' => [['product_id' => $product->id, 'quantity' => 1]],
+        ])->assertCreated();
+        $this->assertSame(1, Order::query()->findOrFail($futureScheduledOrder->json('id'))->business_tax_profile_version_id);
+
+        $quote = $this->postJson('/api/v1/cart', [
+            'items' => [['product_id' => $product->id, 'quantity' => 1]], 'shipping_amount' => '0.00',
+        ])->assertOk();
+        $payload = [
+            'checkout_token' => (string) Str::uuid(), 'delivery_type' => 'pickup', 'pickup_branch_id' => $branch->id,
+            'payment_method' => 'transferencia', 'expected_total' => '118.00',
+            'tax_quote_token' => $quote->json('tax_quote_token'),
+            'items' => [['product_id' => $product->id, 'quantity' => 1]],
+        ];
+
+        $this->recordProfileVersion($actor, 3, 'rmt', 'correction');
+        $changed = $this->postJson('/api/v1/orders', $payload)->assertStatus(409)
+            ->assertJsonPath('code', 'tax_calculation_changed');
+        $this->assertDatabaseCount('orders', 1);
+        $payload['tax_quote_token'] = $changed->json('tax_quote_token');
+        $created = $this->postJson('/api/v1/orders', $payload)->assertCreated();
+        $order = Order::query()->findOrFail($created->json('id'));
+
+        $this->assertSame(3, $order->business_tax_profile_version_id);
+        $this->assertSame('rmt', $order->tax_profile_snapshot['regime_code']);
+        $this->assertSame('pending_review', $order->tax_profile_snapshot['eligibility_status']);
+        $this->assertSame(now('America/Lima')->toDateString(), $order->tax_profile_snapshot['operation_date']);
+        $this->assertSame('America/Lima', $order->tax_profile_snapshot['timezone']);
+        $this->assertStringContainsString('-05:00', $order->tax_profile_snapshot['operation_at']);
+        $originalSnapshot = $order->tax_profile_snapshot;
+
+        $this->recordProfileVersion($actor, 4, 'general', 'regime_change');
+        $replayed = $this->postJson('/api/v1/orders', $payload)->assertOk();
+        $this->assertSame($order->id, $replayed->json('id'));
+        $this->assertSame($originalSnapshot, $order->fresh()->tax_profile_snapshot);
+        $this->assertSame(2, Order::query()->count());
     }
 
     public function test_admin_tax_configuration_is_versioned_and_effective_date_is_explicit(): void
@@ -189,5 +253,17 @@ class OrderTaxCheckoutTest extends TestCase
             'district' => 'Lima', 'province' => 'Lima', 'department' => 'Lima', 'business_hours' => 'Horario QA',
             'pickup_instructions' => 'Prueba sintética', 'allows_pickup' => true, 'serves_public' => true, 'is_active' => true,
         ]);
+    }
+
+    private function recordProfileVersion(User $actor, int $version, string $regime, string $reason, ?string $effectiveFrom = null): void
+    {
+        BusinessTaxProfileVersion::query()->create([
+            'version' => $version, 'action' => 'declared', 'regime_code' => $regime,
+            'effective_from' => $effectiveFrom ?? now(config('app.timezone'))->toDateString(), 'reason_code' => $reason,
+            'idempotency_key' => (string) Str::uuid(), 'request_hash' => str_repeat((string) $version, 64),
+            'actor_id' => $actor->id, 'recorded_at' => now('UTC'),
+        ]);
+        BusinessTaxProfileControl::query()->whereKey(BusinessTaxProfileControl::SINGLETON_KEY)
+            ->update(['current_version' => $version]);
     }
 }

@@ -18,6 +18,7 @@ use App\Services\InventoryReservationExpirationService;
 use App\Services\InventoryService;
 use App\Services\MoneyService;
 use App\Services\OrderTaxCalculationService;
+use App\Services\OrderTaxProfileSnapshotService;
 use App\Services\PaymentSettingService;
 use App\Services\ProductPricingService;
 use App\Services\ServiceWorkOrderService;
@@ -42,6 +43,7 @@ class OrderController extends Controller
         private InventoryReservationExpirationService $reservationExpiration,
         private SalesReceiptRules $receiptRules,
         private OrderTaxCalculationService $taxes,
+        private OrderTaxProfileSnapshotService $taxProfiles,
         private CheckoutTaxQuoteService $taxQuotes,
         private ServiceWorkOrderService $serviceWorkOrders,
     ) {}
@@ -354,6 +356,7 @@ class OrderController extends Controller
                 $discountTotal = $this->money->fromMinor($discountMinor);
                 $shippingAmount = $this->money->fromMinor($shippingMinor);
                 $total = $this->money->fromMinor($subtotalMinor - $discountMinor + $shippingMinor);
+                $taxProfileSnapshot = $this->taxProfiles->resolveForOperation(lock: true);
                 $taxSnapshot = $this->taxes->calculate($itemsToCreate, $shippingMinor, $discountMinor, true);
                 if ($this->money->toMinor((string) $taxSnapshot['totals']['gross_minor']) !== $subtotalMinor - $discountMinor + $shippingMinor) {
                     throw ValidationException::withMessages(['tax_snapshot' => ['El desglose tributario no coincide con el total comercial confirmado. No se modificó el importe del pedido.']]);
@@ -371,6 +374,7 @@ class OrderController extends Controller
                     ], $itemsToCreate),
                     'shipping_amount' => $shippingAmount,
                     'tax_snapshot' => $taxSnapshot,
+                    'business_tax_profile' => $this->taxProfiles->identity($taxProfileSnapshot),
                 ];
                 $receiptSettings = $this->receiptRules->settings(lock: true);
                 if (! hash_equals((string) $receiptSettings['version'], (string) $data['receipt_settings_version'])) {
@@ -393,6 +397,7 @@ class OrderController extends Controller
                     'total_minor' => $subtotalMinor - $discountMinor + $shippingMinor,
                     'tax_calculation_version' => $taxSnapshot['calculation_version'],
                     'tax_configuration_version' => $taxSnapshot['configuration_version'],
+                    'business_tax_profile' => $this->taxProfiles->identity($taxProfileSnapshot),
                     'items' => array_map(fn (array $item) => [
                         'line_type' => $item['line_type'],
                         'product_id' => $item['line_type'] === 'product' ? (int) $item['product']->id : null,
@@ -491,6 +496,9 @@ class OrderController extends Controller
                     'tax_calculation_status' => $taxSnapshot['status'],
                     'tax_snapshot' => $taxSnapshot,
                     'tax_calculation_version' => $taxSnapshot['calculation_version'],
+                    'business_tax_profile_version_id' => $taxProfileSnapshot['version_id'],
+                    'tax_profile_snapshot' => $taxProfileSnapshot,
+                    'tax_profile_resolved_at' => $taxProfileSnapshot['resolved_at'],
                     'checkout_token' => $data['checkout_token'],
                     'shipping_info' => $shippingInfo,
                     'payment_method' => $data['payment_method'],

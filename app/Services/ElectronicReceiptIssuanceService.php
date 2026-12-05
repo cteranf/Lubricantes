@@ -8,6 +8,7 @@ use App\Models\ElectronicDocumentEvent;
 use App\Models\ElectronicInvoiceSetting;
 use App\Models\Order;
 use App\Models\User;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 
@@ -48,6 +49,14 @@ class ElectronicReceiptIssuanceService
                     409, 'Ya existe otro documento emitido o en proceso para esta venta.');
 
                 $reasons = $this->eligibility->reasons($document, $order);
+                $profileBlockers = array_values(array_intersect($reasons, ElectronicInvoiceEligibility::TAX_PROFILE_BLOCKERS));
+                if ($profileBlockers !== []) {
+                    throw new HttpResponseException(response()->json([
+                        'code' => 'tax_profile_document_blocked',
+                        'message' => 'El perfil tributario declarado no habilita este documento. Revisa su configuración y elegibilidad antes de asignar numeración.',
+                        'blocking_reasons' => $profileBlockers,
+                    ], 409));
+                }
                 abort_if($reasons !== [], 409, 'La boleta requiere revisión antes de generar el documento: '.implode(', ', $reasons).'.');
                 $settings = ElectronicInvoiceSetting::query()->where('singleton_key', 'primary')->lockForUpdate()->first();
                 abort_unless(($settings?->environment ?? 'testing') === 'testing' && ($settings?->connection_type ?? 'direct_sunat') === 'direct_sunat', 409, 'La generación local solo admite configuración de pruebas.');

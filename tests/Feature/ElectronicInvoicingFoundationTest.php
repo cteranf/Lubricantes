@@ -6,6 +6,9 @@ use App\Contracts\ElectronicInvoiceGateway;
 use App\Http\Resources\ElectronicDocumentResource;
 use App\Jobs\ProcessElectronicDocument;
 use App\Models\BusinessProfile;
+use App\Models\BusinessTaxProfileControl;
+use App\Models\BusinessTaxProfileVersion;
+use App\Models\CatalogService;
 use App\Models\ElectronicDocument;
 use App\Models\ElectronicDocumentAttempt;
 use App\Models\ElectronicDocumentOutbox;
@@ -70,11 +73,13 @@ class ElectronicInvoicingFoundationTest extends TestCase
             ->assertJsonPath('data.readiness.ready', false);
         $id = $response->json('data.id');
         $this->assertContains('signing_certificate_missing_or_expired', $response->json('data.readiness.blocking_reasons'));
+        $this->assertContains('tax_profile_snapshot_missing_legacy', $response->json('data.readiness.blocking_reasons'));
         $this->assertSame('0101', $response->json('data.amounts.operation_type'));
         $this->assertSame('unsupported', $response->json('data.amounts.payment_terms.type'));
         $this->assertContains('payment_form_unsupported', app(ElectronicInvoiceEligibility::class)->reasons(ElectronicDocument::query()->findOrFail($id), $order));
         $this->postJson('/api/v1/billing/electronic-documents/'.$id.'/issue', ['version' => 1])->assertStatus(409)
-            ->assertJsonPath('message', 'La boleta requiere revisión antes de generar el documento: tax_snapshot_incomplete, line_snapshot_unsupported, payment_form_unsupported.');
+            ->assertJsonPath('code', 'tax_profile_document_blocked')
+            ->assertJsonPath('blocking_reasons.0', 'tax_profile_snapshot_missing_legacy');
         $this->assertDatabaseCount('electronic_document_attempts', 0);
         $this->postJson('/api/v1/billing/orders/'.$order->id.'/electronic-documents', ['preparation_key' => $key])
             ->assertCreated()->assertJsonPath('data.id', $id);
@@ -170,6 +175,11 @@ class ElectronicInvoicingFoundationTest extends TestCase
         $order->update([
             'requested_receipt_type' => 'factura', 'requested_identity_type' => 'RUC',
             'requested_identity_number' => '20987654321', 'payment_status' => 'approved',
+            // Synthetic eligible-profile fixture keeps this regression focused on the missing XSD gate.
+            'tax_profile_snapshot' => [
+                'declaration_status' => 'declared', 'eligibility_status' => 'reviewed_eligible',
+                'version' => 1, 'regime_code' => 'general', 'timezone' => config('app.timezone'),
+            ],
         ]);
         $path = 'electronic-invoices/testing/synthetic-cert.p12';
         Storage::disk('local')->put($path, 'synthetic');
@@ -186,9 +196,10 @@ class ElectronicInvoicingFoundationTest extends TestCase
                 'name' => 'Producto QA', 'quantity' => 1, 'unit_price' => '118.00', 'subtotal' => '118.00',
                 'tax' => ['calculation_status' => 'complete', 'tax_affectation' => ['code' => '10'], 'base' => '100.00', 'tax' => '18.00'],
             ]]],
-            'amounts_snapshot' => ['total' => '118.00', 'operation_type' => '0101', 'payment_terms' => ['type' => 'cash', 'amount' => '118.00', 'source' => 'order_payment_status'], 'missing_fields' => [], 'tax_snapshot' => [
-                'status' => 'complete', 'missing_fields' => [], 'totals' => ['taxable_base_minor' => '100.00', 'exempt_base_minor' => '0.00', 'unaffected_base_minor' => '0.00', 'tax_minor' => '18.00'],
-            ]],
+            'amounts_snapshot' => ['total' => '118.00', 'operation_type' => '0101', 'payment_terms' => ['type' => 'cash', 'amount' => '118.00', 'source' => 'order_payment_status'], 'missing_fields' => [],
+                'tax_profile_snapshot' => $order->tax_profile_snapshot, 'tax_profile_blockers' => [], 'tax_snapshot' => [
+                    'status' => 'complete', 'missing_fields' => [], 'totals' => ['taxable_base_minor' => '100.00', 'exempt_base_minor' => '0.00', 'unaffected_base_minor' => '0.00', 'tax_minor' => '18.00'],
+                ]],
             'currency' => 'PEN', 'tax_calculation_status' => 'complete', 'version' => 1, 'prepared_at' => now(),
         ]);
         Sanctum::actingAs(User::factory()->create(['role' => 'billing', 'is_active' => true]));
@@ -540,6 +551,118 @@ class ElectronicInvoicingFoundationTest extends TestCase
         $this->assertNotEmpty($response->json('data.lines.items.0.tax'));
     }
 
+    public function test_new_document_copies_order_profile_snapshot_and_blocks_nrus_invoice_before_numbering(): void
+    {
+        config(['electronic_invoicing.enabled' => true]);
+        BusinessProfile::create([
+            'singleton_key' => 'primary', 'commercial_name' => 'LubriStore QA', 'legal_name' => 'LubriStore QA SAC',
+            'tax_id_type' => 'RUC', 'tax_id_number' => '20123456789', 'country_code' => 'PE',
+            'fiscal_address' => 'Dirección fiscal sintética', 'boleta_enabled' => true,
+        ]);
+        $actor = User::factory()->create(['role' => 'admin', 'is_active' => true]);
+        $version = BusinessTaxProfileVersion::query()->create([
+            'version' => 1, 'action' => 'declared', 'regime_code' => 'nrus',
+            'effective_from' => now(config('app.timezone'))->toDateString(), 'reason_code' => 'initial_declaration',
+            'idempotency_key' => (string) Str::uuid(), 'request_hash' => str_repeat('d', 64),
+            'actor_id' => $actor->id, 'recorded_at' => now('UTC'),
+        ]);
+        BusinessTaxProfileControl::query()->whereKey(BusinessTaxProfileControl::SINGLETON_KEY)->update(['current_version' => 1]);
+        $snapshot = [
+            'schema_version' => 1, 'declaration_status' => 'declared', 'eligibility_status' => 'pending_review',
+            'version_id' => (int) $version->id, 'version' => 1, 'action' => 'declared', 'regime_code' => 'nrus',
+            'effective_from' => now(config('app.timezone'))->toDateString(), 'operation_at' => now(config('app.timezone'))->format('Y-m-d\\TH:i:s.uP'),
+            'operation_date' => now(config('app.timezone'))->toDateString(), 'timezone' => config('app.timezone'),
+            'resolved_at' => now('UTC')->format('Y-m-d\\TH:i:s.uP'),
+        ];
+        $order = $this->order(User::factory()->create(['role' => 'customer']), '118.00');
+        $order->update([
+            'requested_receipt_type' => 'factura', 'requested_identity_type' => 'RUC',
+            'requested_identity_number' => '20987654321', 'requested_recipient_name' => 'Receptor QA',
+            'business_tax_profile_version_id' => $version->id, 'tax_profile_snapshot' => $snapshot,
+            'tax_profile_resolved_at' => $snapshot['resolved_at'],
+        ]);
+        Sanctum::actingAs(User::factory()->create(['role' => 'billing', 'is_active' => true]));
+
+        $prepared = $this->postJson('/api/v1/billing/orders/'.$order->id.'/electronic-documents', ['preparation_key' => (string) Str::uuid()])
+            ->assertCreated()->assertJsonPath('data.amounts.tax_profile_snapshot.regime_code', 'nrus')
+            ->assertJsonPath('data.amounts.tax_profile_blockers', ['nrus_factura_not_permitted']);
+        $documentId = $prepared->json('data.id');
+        $this->assertSame($snapshot, ElectronicDocument::query()->findOrFail($documentId)->amounts_snapshot['tax_profile_snapshot']);
+        $this->assertSame($version->id, ElectronicDocument::query()->findOrFail($documentId)->amounts_snapshot['tax_profile_version_id']);
+
+        $order->update(['tax_profile_snapshot' => ['declaration_status' => 'unconfigured', 'eligibility_status' => 'not_assessed']]);
+        $this->getJson('/api/v1/billing/electronic-documents/'.$documentId)->assertOk()
+            ->assertJsonPath('data.amounts.tax_profile_snapshot.regime_code', 'nrus');
+        $this->postJson('/api/v1/billing/electronic-documents/'.$documentId.'/issue', ['version' => 1])
+            ->assertStatus(409)->assertJsonPath('code', 'tax_profile_document_blocked')
+            ->assertJsonPath('blocking_reasons', ['nrus_factura_not_permitted']);
+        $this->assertDatabaseHas('electronic_documents', ['id' => $documentId, 'status' => 'draft', 'series' => null, 'document_number' => null]);
+        $this->assertSame($snapshot, ElectronicDocument::query()->findOrFail($documentId)->amounts_snapshot['tax_profile_snapshot']);
+        $this->assertSame(['nrus_factura_not_permitted'], ElectronicDocument::query()->findOrFail($documentId)->amounts_snapshot['tax_profile_blockers']);
+        $this->assertDatabaseCount('electronic_document_attempts', 0);
+        $this->assertDatabaseCount('electronic_document_outbox', 0);
+        $this->assertDatabaseCount('electronic_document_series', 0);
+    }
+
+    public function test_pending_review_is_informational_and_legacy_cached_blocker_is_ignored(): void
+    {
+        $eligibility = app(ElectronicInvoiceEligibility::class);
+        $pendingSnapshot = [
+            'declaration_status' => 'declared',
+            'eligibility_status' => 'pending_review',
+            'regime_code' => 'general',
+            'version' => 1,
+        ];
+
+        $this->assertSame([], $eligibility->taxProfileReasons($pendingSnapshot, 'boleta'));
+        $this->assertSame([], $eligibility->taxProfileReasons($pendingSnapshot, 'factura'));
+        $this->assertSame(['tax_profile_snapshot_missing_legacy'], $eligibility->taxProfileReasons(null, 'boleta'));
+        $this->assertSame(['business_tax_profile_unconfigured'], $eligibility->taxProfileReasons([
+            'declaration_status' => 'unconfigured', 'eligibility_status' => 'not_assessed',
+        ], 'boleta'));
+        $this->assertSame(['business_tax_profile_withdrawn'], $eligibility->taxProfileReasons([
+            'declaration_status' => 'withdrawn', 'eligibility_status' => 'not_assessed',
+        ], 'boleta'));
+
+        $order = $this->order(User::factory()->create(['role' => 'customer']), '118.00');
+        $document = new ElectronicDocument([
+            'order_id' => $order->id,
+            'document_type' => 'boleta',
+            'status' => 'draft',
+            'amounts_snapshot' => [
+                'tax_profile_snapshot' => $pendingSnapshot,
+                'tax_profile_blockers' => ['business_tax_profile_pending_review'],
+            ],
+            'lines_snapshot' => ['items' => []],
+        ]);
+        $document->series = null;
+        $document->document_number = null;
+
+        $this->assertNotContains('business_tax_profile_pending_review', $eligibility->reasons($document, $order));
+        $this->assertNotContains('tax_profile_snapshot_missing_legacy', $eligibility->reasons($document, $order));
+    }
+
+    public function test_electronic_preparation_rejects_service_lines_without_creating_a_fiscal_draft(): void
+    {
+        config(['electronic_invoicing.enabled' => true]);
+        $service = CatalogService::query()->create([
+            'code' => 'EINV-SERVICE-QA', 'normalized_code' => 'EINV-SERVICE-QA', 'name' => 'Servicio sintético',
+            'price' => '25.00', 'currency' => 'PEN', 'is_active' => true,
+        ]);
+        $order = $this->order(User::factory()->create(['role' => 'customer']), '25.00');
+        OrderItem::query()->create([
+            'order_id' => $order->id, 'line_type' => 'service', 'service_id' => $service->id,
+            'product_id' => null, 'product_name' => 'Servicio sintético', 'line_name_snapshot' => 'Servicio sintético',
+            'quantity' => 1, 'regular_price' => '25.00', 'price' => '25.00', 'subtotal' => '25.00',
+        ]);
+        Sanctum::actingAs(User::factory()->create(['role' => 'billing', 'is_active' => true]));
+        $this->postJson('/api/v1/billing/orders/'.$order->id.'/electronic-documents', ['preparation_key' => (string) Str::uuid()])
+            ->assertStatus(422)->assertJsonPath('code', 'service_line_not_supported');
+        $this->assertDatabaseCount('electronic_documents', 0);
+        $this->assertDatabaseCount('electronic_document_attempts', 0);
+        $this->assertSame('25.00', $order->fresh()->total);
+    }
+
     public function test_document_routes_remain_separate_from_treasury_and_customers(): void
     {
         $order = $this->order(User::factory()->create(['role' => 'customer']), '10.00');
@@ -670,9 +793,14 @@ class ElectronicInvoicingFoundationTest extends TestCase
         Storage::fake('local');
         $billing = User::factory()->create(['role' => 'billing', 'is_active' => true]);
         $order = $this->order(User::factory()->create(['role' => 'customer']), '118.00');
+        $eligibleProfileSnapshot = [
+            'declaration_status' => 'declared', 'eligibility_status' => 'reviewed_eligible',
+            'version' => 1, 'regime_code' => 'general', 'timezone' => config('app.timezone'),
+        ];
         $order->update([
             'requested_receipt_type' => 'factura', 'requested_identity_type' => 'RUC',
             'requested_identity_number' => '20987654321', 'payment_status' => 'approved',
+            'tax_profile_snapshot' => $eligibleProfileSnapshot,
         ]);
         $certificatePath = 'electronic-invoices/testing/outbox-synthetic.p12';
         Storage::disk('local')->put($certificatePath, 'synthetic-test-only');
@@ -689,9 +817,10 @@ class ElectronicInvoicingFoundationTest extends TestCase
                 'name' => 'Producto QA', 'quantity' => 1, 'unit_price' => '118.00', 'subtotal' => '118.00',
                 'tax' => ['calculation_status' => 'complete', 'tax_affectation' => ['code' => '10'], 'base' => '100.00', 'tax' => '18.00'],
             ]]],
-            'amounts_snapshot' => ['total' => '118.00', 'operation_type' => '0101', 'payment_terms' => ['type' => 'cash', 'amount' => '118.00', 'source' => 'order_payment_status'], 'missing_fields' => [], 'tax_snapshot' => [
-                'status' => 'complete', 'missing_fields' => [], 'totals' => ['taxable_base_minor' => '100.00', 'exempt_base_minor' => '0.00', 'unaffected_base_minor' => '0.00', 'tax_minor' => '18.00'],
-            ]],
+            'amounts_snapshot' => ['total' => '118.00', 'operation_type' => '0101', 'payment_terms' => ['type' => 'cash', 'amount' => '118.00', 'source' => 'order_payment_status'], 'missing_fields' => [],
+                'tax_profile_snapshot' => $eligibleProfileSnapshot, 'tax_profile_blockers' => [], 'tax_snapshot' => [
+                    'status' => 'complete', 'missing_fields' => [], 'totals' => ['taxable_base_minor' => '100.00', 'exempt_base_minor' => '0.00', 'unaffected_base_minor' => '0.00', 'tax_minor' => '18.00'],
+                ]],
             'currency' => 'PEN', 'tax_calculation_status' => 'complete', 'version' => 1, 'prepared_at' => now(),
         ]);
         $publisher = \Mockery::mock(ElectronicDocumentJobOutboxPublisher::class);
@@ -813,6 +942,8 @@ class ElectronicInvoicingFoundationTest extends TestCase
             'status' => 'queued', 'started_at' => $confirmedAt,
         ]);
         Sanctum::actingAs($billing);
+
+        $this->assertNotContains('tax_profile_snapshot_missing_legacy', app(ElectronicInvoiceEligibility::class)->reasons($document, $order));
 
         $first = $this->postJson('/api/v1/billing/electronic-documents/'.$document->id.'/issue', ['version' => 2])
             ->assertAccepted()->assertJsonPath('data.id', $document->id)->assertJsonPath('data.status', 'queued')

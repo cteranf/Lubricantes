@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use RuntimeException;
 use Tests\TestCase;
 
 class OrderTaxSnapshotsMigrationTest extends TestCase
@@ -103,6 +104,51 @@ class OrderTaxSnapshotsMigrationTest extends TestCase
         $this->assertSame(0, DB::table('orders')->count());
         $this->assertSame(0, DB::table('order_items')->count());
         $this->assertSame(1, (int) DB::connection()->selectOne('PRAGMA foreign_keys')->foreign_keys);
+    }
+
+    public function test_profile_snapshot_migration_is_nullable_and_refuses_destructive_rollback(): void
+    {
+        Schema::create('business_tax_profile_versions', function (Blueprint $table): void {
+            $table->id();
+        });
+        DB::table('orders')->insert(['id' => 91, 'shipping_amount' => '0.00', 'total' => '10.00']);
+        $migration = require database_path('migrations/2026_12_03_000000_add_business_tax_profile_snapshots_to_orders.php');
+        $migration->up();
+
+        $this->assertTrue(Schema::hasColumns('orders', [
+            'business_tax_profile_version_id', 'tax_profile_snapshot', 'tax_profile_resolved_at',
+        ]));
+        $this->assertNull(DB::table('orders')->where('id', 91)->value('tax_profile_snapshot'));
+        $this->assertSame(1, (int) DB::table('orders')->whereNull('business_tax_profile_version_id')->count());
+
+        $snapshot = json_encode(['declaration_status' => 'unconfigured'], JSON_THROW_ON_ERROR);
+        DB::table('orders')->where('id', 91)->update(['tax_profile_snapshot' => $snapshot]);
+        try {
+            $migration->down();
+            $this->fail('El rollback debe proteger snapshots tributarios persistidos.');
+        } catch (RuntimeException $exception) {
+            $this->assertStringContainsString('snapshots de perfil tributario', $exception->getMessage());
+        }
+        $this->assertTrue(Schema::hasColumn('orders', 'tax_profile_snapshot'));
+        $this->assertSame($snapshot, DB::table('orders')->where('id', 91)->value('tax_profile_snapshot'));
+
+        DB::table('business_tax_profile_versions')->insert(['id' => 1]);
+        DB::table('orders')->where('id', 91)->update(['tax_profile_snapshot' => null, 'business_tax_profile_version_id' => 1]);
+        try {
+            $migration->down();
+            $this->fail('El rollback debe proteger también referencias persistidas al perfil.');
+        } catch (RuntimeException $exception) {
+            $this->assertStringContainsString('referencias o snapshots', $exception->getMessage());
+        }
+        $this->assertSame(1, DB::table('orders')->where('id', 91)->count());
+        DB::table('orders')->where('id', 91)->update(['business_tax_profile_version_id' => null]);
+        $migration->down();
+        $this->assertFalse(Schema::hasColumn('orders', 'tax_profile_snapshot'));
+        $migration->up();
+        $this->assertTrue(Schema::hasColumns('orders', [
+            'business_tax_profile_version_id', 'tax_profile_snapshot', 'tax_profile_resolved_at',
+        ]));
+        $this->assertSame('10.00', number_format((float) DB::table('orders')->where('id', 91)->value('total'), 2, '.', ''));
     }
 
     private function configurationMigration(): object

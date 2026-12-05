@@ -10,6 +10,7 @@ use App\Models\ElectronicDocumentOutbox;
 use App\Models\ElectronicInvoiceSetting;
 use App\Models\Order;
 use App\Models\User;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
@@ -57,6 +58,14 @@ class ElectronicDocumentEmissionService
             abort_unless(($settings?->connection_type ?? 'direct_sunat') === 'direct_sunat', 409, 'La conexión de proveedor todavía no está implementada.');
             abort_unless(($settings?->environment ?? 'testing') === 'testing', 409, 'Esta fase permite únicamente el ambiente de pruebas de SUNAT.');
             $reasons = $this->eligibility->reasons($document, $order);
+            $profileBlockers = array_values(array_intersect($reasons, ElectronicInvoiceEligibility::TAX_PROFILE_BLOCKERS));
+            if ($profileBlockers !== []) {
+                throw new HttpResponseException(response()->json([
+                    'code' => 'tax_profile_document_blocked',
+                    'message' => 'El perfil tributario declarado no habilita este documento. Revisa su configuración y elegibilidad antes de asignar numeración.',
+                    'blocking_reasons' => $profileBlockers,
+                ], 409));
+            }
             if (in_array('tax_snapshot_incomplete', $reasons, true)) {
                 abort(409, 'El cálculo tributario está pendiente o requiere revisión. No se puede preparar una emisión hasta completar y validar el desglose.');
             }

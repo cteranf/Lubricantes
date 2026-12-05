@@ -11,12 +11,13 @@ use App\Models\Order;
 use App\Models\User;
 use App\Support\AuditEventContract;
 use Illuminate\Database\QueryException;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
 class ElectronicDocumentService
 {
-    public function __construct(private AuditService $audit, private MoneyService $money) {}
+    public function __construct(private AuditService $audit, private MoneyService $money, private ElectronicInvoiceEligibility $eligibility) {}
 
     public function enabled(): bool
     {
@@ -92,7 +93,12 @@ class ElectronicDocumentService
                 abort_unless(in_array($order->requested_receipt_type, ['boleta', 'factura'], true), 422, 'El pedido no tiene una solicitud de comprobante boleta o factura que pueda preparar.');
                 $setting = $this->settings();
                 $items = $order->items()->orderBy('id')->get(['id', 'order_id', 'line_type', 'product_name', 'quantity', 'regular_price', 'price', 'subtotal', 'tax_snapshot']);
-                abort_if($items->contains(fn ($item): bool => ($item->line_type ?? 'product') === 'service'), 422, 'La preparación de documentos electrónicos todavía no admite líneas de servicios. No se creó ningún borrador fiscal.');
+                if ($items->contains(fn ($item): bool => ($item->line_type ?? 'product') === 'service')) {
+                    throw new HttpResponseException(response()->json([
+                        'code' => 'service_line_not_supported',
+                        'message' => 'La preparación de documentos electrónicos todavía no admite líneas de servicios. No se creó ningún borrador fiscal.',
+                    ], 422));
+                }
                 $seller = [
                     'commercial_name' => $profile?->commercial_name,
                     'legal_name' => $profile?->legal_name,
@@ -120,6 +126,7 @@ class ElectronicDocumentService
                 ])->all();
                 $taxStatus = $order->tax_calculation_status ?: 'pending_configuration';
                 $missing = $this->missingFields($seller, $recipient, $lines, $taxStatus, $order->tax_snapshot, $order->requested_receipt_type);
+                $taxProfileBlockers = $this->eligibility->taxProfileReasons($order->tax_profile_snapshot, $order->requested_receipt_type);
 
                 $document = ElectronicDocument::query()->create([
                     'order_id' => $order->id,
@@ -148,6 +155,9 @@ class ElectronicDocumentService
                         'missing_fields' => $missing,
                         'tax_calculation_status' => $taxStatus,
                         'tax_snapshot' => $order->tax_snapshot,
+                        'tax_profile_version_id' => $order->business_tax_profile_version_id,
+                        'tax_profile_snapshot' => $order->tax_profile_snapshot,
+                        'tax_profile_blockers' => $taxProfileBlockers,
                     ],
                     'currency' => config('payment.currency', 'PEN'),
                     'tax_calculation_status' => $taxStatus,

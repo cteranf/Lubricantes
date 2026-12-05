@@ -3,6 +3,8 @@
 namespace Tests\Feature;
 
 use App\Models\Branch;
+use App\Models\BusinessTaxProfileControl;
+use App\Models\BusinessTaxProfileVersion;
 use App\Models\CatalogService;
 use App\Models\InventoryMovement;
 use App\Models\InventoryReservation;
@@ -57,6 +59,10 @@ class PosCashSalesTest extends TestCase
             ->assertJsonPath('data.order.items.0.execution_status', OrderServiceExecutionEvent::NOT_STARTED)
             ->json('data.order.id');
 
+        $order = Order::query()->findOrFail($orderId);
+        $this->assertSame('unconfigured', $order->tax_profile_snapshot['declaration_status']);
+        $this->assertSame('not_assessed', $order->tax_profile_snapshot['eligibility_status']);
+        $this->assertNull($order->business_tax_profile_version_id);
         $item = OrderItem::query()->where('order_id', $orderId)->sole();
         $this->assertDatabaseHas('order_items', ['id' => $item->id, 'line_type' => 'service', 'service_id' => $service->id, 'product_id' => null, 'warehouse_id' => null, 'line_name_snapshot' => $service->name, 'line_code_snapshot' => $service->code]);
         $this->assertDatabaseHas('order_service_execution_events', ['order_item_id' => $item->id, 'to_status' => OrderServiceExecutionEvent::NOT_STARTED, 'event_type' => 'registered_at_checkout']);
@@ -152,6 +158,47 @@ class PosCashSalesTest extends TestCase
         $this->assertSame(0, Order::query()->count());
         $this->assertSame(0, PaymentTransaction::query()->count());
         $this->assertSame(0, InventoryMovement::query()->count());
+    }
+
+    public function test_pos_confirmation_requotes_profile_changes_and_replay_returns_original_snapshot(): void
+    {
+        [$cashier, , $session, , $product] = $this->cashierSessionWithProduct(3);
+        $admin = User::factory()->create(['role' => 'admin', 'is_active' => true]);
+        $this->recordProfileVersion($admin, 1, 'rer', 'initial_declaration');
+        $this->recordProfileVersion($admin, 2, 'general', 'regime_change', now(config('app.timezone'))->addDay()->toDateString());
+        Sanctum::actingAs($cashier);
+        $created = $this->postJson("/api/v1/pos/sessions/{$session->id}/sales", [
+            'idempotency_key' => (string) Str::uuid(),
+            'items' => [['product_id' => $product->id, 'quantity' => 1]],
+            'buyer' => ['type' => 'occasional'],
+        ])->assertCreated()->assertJsonPath('data.quote.business_tax_profile.regime_code', 'rer')
+            ->assertJsonPath('data.quote.business_tax_profile.version', 1);
+        $draft = PosSaleDraft::query()->findOrFail($created->json('data.id'));
+        $this->recordProfileVersion($admin, 3, 'rmt', 'correction');
+
+        $freshQuote = $this->getJson("/api/v1/pos/sales/{$draft->id}")->assertOk()
+            ->assertJsonPath('data.quote_changed', true)
+            ->assertJsonPath('data.quote.business_tax_profile.regime_code', 'rmt');
+        $idempotencyKey = (string) Str::uuid();
+        $confirmation = [
+            'version' => $draft->version, 'accepted_quote_hash' => $created->json('data.quote_hash'),
+            'cash_received' => '20.00', 'idempotency_key' => $idempotencyKey,
+        ];
+        $this->postJson("/api/v1/pos/sales/{$draft->id}/confirm", $confirmation)->assertConflict();
+        $this->assertSame(0, Order::query()->count());
+        $confirmation['accepted_quote_hash'] = $freshQuote->json('data.quote_hash');
+        $orderId = $this->postJson("/api/v1/pos/sales/{$draft->id}/confirm", $confirmation)
+            ->assertOk()->assertJsonPath('data.order.tax_profile_snapshot.regime_code', 'rmt')
+            ->json('data.order.id');
+        $snapshot = Order::query()->findOrFail($orderId)->tax_profile_snapshot;
+
+        $this->recordProfileVersion($admin, 4, 'general', 'regime_change');
+        $replayed = $this->postJson("/api/v1/pos/sales/{$draft->id}/confirm", $confirmation)->assertOk()
+            ->assertJsonPath('data.recovered', true)
+            ->assertJsonPath('data.order.tax_profile_snapshot.regime_code', 'rmt');
+        $this->assertSame($snapshot, Order::query()->findOrFail($orderId)->tax_profile_snapshot);
+        $this->assertSame(1, Order::query()->where('sales_channel', 'pos')->count());
+        $this->assertSame(1, PaymentTransaction::query()->where('order_id', $orderId)->where('transaction_type', PaymentTransaction::PAYMENT)->count());
     }
 
     public function test_pos_sale_quotes_saves_draft_then_confirms_cash_and_recovers_after_close_without_duplicate_effects(): void
@@ -446,5 +493,17 @@ class PosCashSalesTest extends TestCase
         WarehouseInventory::query()->create(['warehouse_id' => $warehouse->id, 'product_id' => $product->id, 'quantity' => $quantity, 'reserved_quantity' => 0]);
 
         return [$cashier, $register, $session, $warehouse, $product];
+    }
+
+    private function recordProfileVersion(User $actor, int $version, string $regime, string $reason, ?string $effectiveFrom = null): void
+    {
+        BusinessTaxProfileVersion::query()->create([
+            'version' => $version, 'action' => 'declared', 'regime_code' => $regime,
+            'effective_from' => $effectiveFrom ?? now(config('app.timezone'))->toDateString(), 'reason_code' => $reason,
+            'idempotency_key' => (string) Str::uuid(), 'request_hash' => str_repeat((string) $version, 64),
+            'actor_id' => $actor->id, 'recorded_at' => now('UTC'),
+        ]);
+        BusinessTaxProfileControl::query()->whereKey(BusinessTaxProfileControl::SINGLETON_KEY)
+            ->update(['current_version' => $version]);
     }
 }

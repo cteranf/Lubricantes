@@ -33,6 +33,7 @@ final class PosSaleService
         private InventoryService $inventory,
         private OrderPaymentService $payments,
         private OrderTaxCalculationService $taxes,
+        private OrderTaxProfileSnapshotService $taxProfiles,
         private SalesReceiptRules $receiptRules,
         private ProductPricingService $pricing,
         private MoneyService $money,
@@ -241,7 +242,8 @@ final class PosSaleService
                 }
                 abort_if($draft->status !== PosSaleDraft::DRAFT, 409, 'Solo se generan proformas desde borradores POS vigentes.');
                 abort_if((int) $draft->version !== $version, 409, 'El borrador cambió. Carga la versión vigente antes de generar la proforma.');
-                $quote = $this->quote($draft->items_snapshot, (int) $session->register->warehouse_id);
+                $taxProfileSnapshot = $this->taxProfiles->resolveForOperation(lock: true);
+                $quote = $this->quote($draft->items_snapshot, (int) $session->register->warehouse_id, ['tax_profile_snapshot' => $taxProfileSnapshot]);
                 abort_if(! hash_equals($quote['hash'], $quoteHash), 409, 'La cotización cambió. Actualiza el borrador y revisa los importes.');
 
                 $issuedAt = now();
@@ -258,6 +260,7 @@ final class PosSaleService
                     'register_name' => $session->register?->name,
                     'buyer' => $draft->buyer_snapshot,
                     'quote' => $quote['snapshot'],
+                    'tax_profile_snapshot' => $quote['tax_profile_snapshot'],
                     'tax_status' => data_get($quote['snapshot'], 'tax_snapshot.status', 'incomplete'),
                     'notice' => 'Proforma. No acredita pago ni es comprobante de pago tributario',
                     'price_and_stock_notice' => 'La vigencia de esta proforma no garantiza el precio ni reserva existencias.',
@@ -348,6 +351,8 @@ final class PosSaleService
                     ->orderBy('id')->lockForUpdate()->get()->keyBy('id');
                 $quoteContext = $context;
                 $quoteContext['services'] = $services;
+                $taxProfileSnapshot = $this->taxProfiles->resolveForOperation(lock: true);
+                $quoteContext['tax_profile_snapshot'] = $taxProfileSnapshot;
                 $quote = $this->quote($draft->items_snapshot, $warehouseId, $quoteContext);
                 if (! hash_equals($quote['hash'], (string) $input['accepted_quote_hash'])) {
                     throw new ConflictHttpException('El precio, impuesto o disponibilidad cambió. Revisa la cotización vigente y confirma nuevamente.');
@@ -388,6 +393,9 @@ final class PosSaleService
                     'tax_calculation_status' => $quote['tax_snapshot']['status'],
                     'tax_snapshot' => $quote['tax_snapshot'],
                     'tax_calculation_version' => $quote['tax_snapshot']['calculation_version'],
+                    'business_tax_profile_version_id' => $taxProfileSnapshot['version_id'],
+                    'tax_profile_snapshot' => $taxProfileSnapshot,
+                    'tax_profile_resolved_at' => $taxProfileSnapshot['resolved_at'],
                     'checkout_token' => 'pos-sale-draft-'.$draft->id,
                     'shipping_info' => ['pos_sale_draft_id' => (int) $draft->id],
                     'payment_method' => 'cash',
@@ -584,6 +592,8 @@ final class PosSaleService
         }
         unset($line);
 
+        $taxProfileSnapshot = $context['tax_profile_snapshot'] ?? $this->taxProfiles->resolveForOperation();
+
         $snapshot = [
             'warehouse_id' => $warehouseId,
             'currency' => config('payment.currency', 'PEN'),
@@ -592,10 +602,12 @@ final class PosSaleService
             'shipping_amount' => '0.00',
             'total' => $total,
             'tax_snapshot' => $taxSnapshot,
+            'business_tax_profile' => $this->taxProfiles->identity($taxProfileSnapshot),
         ];
 
         return ['snapshot' => $snapshot, 'hash' => $this->fingerprint($snapshot), 'lines' => $lines,
-            'subtotal' => $total, 'total' => $total, 'total_minor' => $subtotalMinor, 'tax_snapshot' => $taxSnapshot];
+            'subtotal' => $total, 'total' => $total, 'total_minor' => $subtotalMinor, 'tax_snapshot' => $taxSnapshot,
+            'tax_profile_snapshot' => $taxProfileSnapshot];
     }
 
     private function normalizeItems(array $items): array
@@ -695,6 +707,7 @@ final class PosSaleService
         return [
             'id' => (int) $order->id, 'status' => $order->status, 'payment_status' => $order->payment_status,
             'total' => (string) $order->total, 'sales_channel' => $order->sales_channel,
+            'tax_profile_snapshot' => $order->tax_profile_snapshot,
             'buyer' => $order->pos_buyer_snapshot,
             'pos_context' => [
                 'cashier_name' => $order->posSeller?->name,

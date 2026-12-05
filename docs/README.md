@@ -22,7 +22,7 @@ Los informes documentan capacidades y pruebas, no autorizan producción ni demue
 
 ## Perfiles tributarios y servicios
 
-- [Diseño técnico de perfiles tributarios y catálogo de servicios](PERFILES_TRIBUTARIOS_Y_SERVICIOS_DISENO.md): Etapas 1–2 implementan perfil declarado y catálogo; Etapa 3 integra servicios en checkout web, Etapa 4 en POS/proformas y Etapa 5 en órdenes de trabajo (implementada en `feature/service-work-orders`, pendiente de integración a `main`), cada una con su alcance y evidencia. El perfil declarado no certifica elegibilidad ni habilita capacidades fiscales; materiales y consumos siguen fuera de alcance.
+- [Diseño técnico de perfiles tributarios y catálogo de servicios](PERFILES_TRIBUTARIOS_Y_SERVICIOS_DISENO.md): Etapas 1–2 implementan perfil declarado y catálogo; Etapas 3–5 están integradas en `main` para checkout, POS/proformas y órdenes de trabajo. La primera entrega 6A está implementada en `feature/order-tax-profile-snapshots`, aún no integrada; añade snapshots tributarios a ventas web/POS y borradores fiscales. `pending_review` es informativo y no bloquea por sí solo; siguen vigentes los bloqueos por ausencia/retiro del perfil en el snapshot, incompatibilidad documental verificada, información insuficiente y requisitos técnicos. La entrega no certifica elegibilidad ni cambia cálculo/precios. La emisión electrónica fiscal de servicios, materiales y consumos sigue fuera de alcance. La revisión visual de Facturación tras este ajuste y la revisión pendiente de órdenes de trabajo a 1280×900 y 390×844 deben completarse antes del despliegue.
 
 ## Inventario, pagos y datos comerciales
 

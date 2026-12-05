@@ -9,6 +9,7 @@ use App\Services\CheckoutTaxQuoteService;
 use App\Services\InventoryService;
 use App\Services\MoneyService;
 use App\Services\OrderTaxCalculationService;
+use App\Services\OrderTaxProfileSnapshotService;
 use App\Services\ProductPricingService;
 use Illuminate\Http\Request;
 
@@ -20,6 +21,7 @@ class CartController extends Controller
         private MoneyService $money,
         private OrderTaxCalculationService $taxes,
         private CheckoutTaxQuoteService $taxQuotes,
+        private OrderTaxProfileSnapshotService $taxProfiles,
     ) {}
 
     // Simple endpoint to sync cart or validate stock if needed
@@ -95,6 +97,7 @@ class CartController extends Controller
         }
         $shippingMinor = isset($data['shipping_amount']) ? $this->money->toMinor((string) $data['shipping_amount']) : 0;
         $taxSnapshot = $this->taxes->calculate($taxItems, $shippingMinor);
+        $taxProfileIdentity = $this->taxProfiles->quoteIdentity();
         $taxQuoteInput = [
             'items' => array_map(static fn (array $item): array => [
                 'line_type' => $item['line_type'] ?? 'product',
@@ -104,6 +107,7 @@ class CartController extends Controller
             ], $taxItems),
             'shipping_amount' => $this->money->fromMinor($shippingMinor),
             'tax_snapshot' => $taxSnapshot,
+            'business_tax_profile' => $taxProfileIdentity,
         ];
 
         return response()->json([

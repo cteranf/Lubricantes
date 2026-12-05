@@ -7,12 +7,33 @@ use App\Models\Order;
 
 class ElectronicInvoiceEligibility
 {
+    public const TAX_PROFILE_BLOCKERS = [
+        'tax_profile_snapshot_missing_legacy',
+        'business_tax_profile_unconfigured',
+        'business_tax_profile_withdrawn',
+        'nrus_factura_not_permitted',
+    ];
+
     public function reasons(ElectronicDocument $document, Order $order): array
     {
         $reasons = [];
         $amounts = $document->amounts_snapshot ?? [];
         $tax = $amounts['tax_snapshot'] ?? [];
         $lines = $document->lines_snapshot['items'] ?? [];
+        // The business tax profile is a pre-numbering gate. Do not retroactively
+        // reinterpret historical numbered or processed documents during reads.
+        if ($document->status === 'draft' && $document->series === null && $document->document_number === null) {
+            $profileBlockers = $amounts['tax_profile_blockers'] ?? $this->taxProfileReasons($amounts['tax_profile_snapshot'] ?? null, $document->document_type);
+            foreach ($profileBlockers as $reason) {
+                // Older draft snapshots may contain this former gate. Eligibility
+                // review is administrative information until an authorized review flow exists.
+                if ($reason === 'business_tax_profile_pending_review') {
+                    continue;
+                }
+
+                $reasons[] = $reason;
+            }
+        }
 
         if ($document->tax_calculation_status !== 'complete' || ($amounts['missing_fields'] ?? []) !== [] || ($tax['status'] ?? null) !== 'complete') {
             $reasons[] = 'tax_snapshot_incomplete';
@@ -101,5 +122,24 @@ class ElectronicInvoiceEligibility
         }
 
         return array_values(array_unique($reasons));
+    }
+
+    public function taxProfileReasons(?array $snapshot, string $documentType): array
+    {
+        if ($snapshot === null) {
+            return ['tax_profile_snapshot_missing_legacy'];
+        }
+
+        $reasons = [];
+        if (($snapshot['declaration_status'] ?? null) === 'unconfigured') {
+            $reasons[] = 'business_tax_profile_unconfigured';
+        } elseif (($snapshot['declaration_status'] ?? null) === 'withdrawn') {
+            $reasons[] = 'business_tax_profile_withdrawn';
+        }
+        if (($snapshot['regime_code'] ?? null) === 'nrus' && $documentType === 'factura') {
+            $reasons[] = 'nrus_factura_not_permitted';
+        }
+
+        return $reasons;
     }
 }

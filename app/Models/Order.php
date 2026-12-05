@@ -5,6 +5,7 @@ namespace App\Models;
 use App\Support\OrderOperationalStatus;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class Order extends Model
 {
@@ -64,6 +65,9 @@ class Order extends Model
         'tax_calculation_status',
         'tax_snapshot',
         'tax_calculation_version',
+        'business_tax_profile_version_id',
+        'tax_profile_snapshot',
+        'tax_profile_resolved_at',
         'shipping_address_id',
         'shipping_zone_id',
         'shipping_rate_id',
@@ -125,6 +129,8 @@ class Order extends Model
         'discount_total' => 'decimal:2',
         'shipping_amount' => 'decimal:2',
         'tax_snapshot' => 'array',
+        'tax_profile_resolved_at' => 'immutable_datetime',
+        'tax_profile_snapshot' => 'array',
         'pos_buyer_snapshot' => 'array',
         'estimated_delivery_date' => 'date',
         'delivered_at' => 'datetime',
@@ -141,6 +147,11 @@ class Order extends Model
     public function user()
     {
         return $this->belongsTo(User::class);
+    }
+
+    public function businessTaxProfileVersion(): BelongsTo
+    {
+        return $this->belongsTo(BusinessTaxProfileVersion::class);
     }
 
     public function posSeller()
