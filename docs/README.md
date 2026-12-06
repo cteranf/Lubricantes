@@ -23,6 +23,7 @@ Los informes documentan capacidades y pruebas, no autorizan producción ni demue
 ## Perfiles tributarios y servicios
 
 - [Diseño técnico de perfiles tributarios y catálogo de servicios](PERFILES_TRIBUTARIOS_Y_SERVICIOS_DISENO.md): etapas 1–5 y 6A, unidades/declaraciones SPOT 6B.1 y generación UBL local 6B.2 están integradas en `main` al SHA `1db8229175ab4c795ab72cd12251b1a48c9cea28`. La generación UBL de servicios solo admite el alcance local documentado (factura/boleta onerosa, PEN, operación 0101, pago completo, envío cero y evaluación SPOT global vigente no sujeto); no transmite ni significa aceptación SUNAT. Permanecen bloqueados el transporte fiscal de servicios, producción y los casos enumerados en el diseño. La validación MySQL concurrente y la revisión visual de 6B.2 constan como aprobadas en el cierre documentado. La revisión QA del catálogo y órdenes de trabajo se completó el 2026-12-05; el defecto demostrado en el selector de responsables tiene una corrección y regresión local todavía no integrada.
+- La página pública `/services` permite buscar y paginar servicios activos, agregarlos al carrito y continuar por el checkout autenticado existente. No gestiona reservas de horario ni muestra datos tributarios internos.
 - [Despliegue de servicios y perfiles tributarios](DESPLIEGUE_SERVICIOS_Y_PERFILES_TRIBUTARIOS.md): procedimiento condicionado a identificar el SHA realmente desplegado, revisar migraciones pendientes, respaldos, compatibilidad histórica, actualización y recuperación segura.
 
 ## Inventario, pagos y datos comerciales

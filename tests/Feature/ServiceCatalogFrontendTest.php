@@ -31,4 +31,33 @@ class ServiceCatalogFrontendTest extends TestCase
         $this->assertStringNotContainsString('stock', $view);
         $this->assertStringNotContainsString('value="NIU"', $view);
     }
+
+    public function test_public_service_catalog_is_navigable_and_reuses_server_search_pagination_and_cart(): void
+    {
+        $view = file_get_contents(resource_path('js/views/ServiceCatalog.vue'));
+        $router = file_get_contents(resource_path('js/router.js'));
+        $navbar = file_get_contents(resource_path('js/components/Navbar.vue'));
+        $cart = file_get_contents(resource_path('js/views/Cart.vue'));
+        $checkout = file_get_contents(resource_path('js/views/Checkout.vue'));
+
+        $this->assertStringContainsString("path: '/services'", $router);
+        $this->assertStringContainsString("{ label: 'Servicios', to: '/services' }", $navbar);
+        $this->assertStringContainsString('id="mobile-navigation"', $navbar);
+        foreach ([
+            "api.get('/services'", 'params:', 'page:', 'per_page: 20', 'CatalogPagination',
+            'service.description', 'service.estimated_duration_minutes', 'formatPen(service.price)',
+            'cartStore.addService(service)', 'Ir al carrito', 'No pudimos cargar los servicios',
+            'Reintentar', 'No encontramos servicios', 'AbortController', 'aria-live="polite"',
+        ] as $expected) {
+            $this->assertStringContainsString($expected, $view);
+        }
+        $this->assertStringNotContainsString('tax_affectation', $view);
+        $this->assertStringNotContainsString('SPOT', $view);
+        $this->assertStringContainsString("{ path: '/checkout', component: Checkout, meta: { noindex: true } }", $router);
+        $this->assertStringContainsString("if (!authStore.isAuthenticated) return router.push('/login?redirect=/checkout')", $checkout);
+        $this->assertStringContainsString("api.get('/services'", $cart);
+        $this->assertStringContainsString('cartStore.addService(service)', $cart);
+        $this->assertStringContainsString("line_type: item.line_type || 'product'", $checkout);
+        $this->assertStringContainsString('service_id: item.service_id', $checkout);
+    }
 }

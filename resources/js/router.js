@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory } from 'vue-router';
 import Home from '@/views/Home.vue';
 import Catalog from '@/views/Catalog.vue';
+import ServiceCatalog from '@/views/ServiceCatalog.vue';
 import ProductDetail from '@/views/ProductDetail.vue';
 import Cart from '@/views/Cart.vue';
 import Checkout from '@/views/Checkout.vue';
@@ -24,6 +25,7 @@ import AdminSliders from '@/views/admin/Sliders.vue';
 const routes = [
     { path: '/', component: Home },
     { path: '/catalog', name: 'Catalog', component: Catalog },
+    { path: '/services', name: 'ServiceCatalog', component: ServiceCatalog },
     { path: '/product/:slug', name: 'ProductDetail', component: ProductDetail },
     { path: '/cart', component: Cart, meta: { noindex: true } },
     { path: '/checkout', component: Checkout, meta: { noindex: true } },

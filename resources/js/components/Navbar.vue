@@ -125,6 +125,7 @@ const accountInitials = computed(() => {
 const navigation = [
     { label: 'Inicio', to: '/' },
     { label: 'Catálogo', to: '/catalog' },
+    { label: 'Servicios', to: '/services' },
     { label: 'Categorías', to: { path: '/', hash: '#categories' } },
     { label: 'Nosotros', to: '/about' },
     { label: 'Contacto', to: '/contact' },
