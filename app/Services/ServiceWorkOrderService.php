@@ -135,7 +135,7 @@ class ServiceWorkOrderService
         return [
             'branches' => Branch::query()->where('is_active', true)->orderBy('name')->get(['id', 'code', 'name']),
             'technicians' => User::query()->where('role', 'service_technician')->where('is_active', true)->orderBy('name')->get(['id', 'name', 'email']),
-            'assignments' => ServiceBranchAssignment::query()->with(['branch:id,code,name', 'user:id,name,email,is_active'])
+            'assignments' => ServiceBranchAssignment::query()->with(['branch:id,code,name', 'user:id,name,email,is_active,role'])
                 ->orderBy('branch_id')->orderBy('user_id')->get(),
         ];
     }

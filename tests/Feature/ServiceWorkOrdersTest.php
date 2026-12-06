@@ -63,6 +63,9 @@ class ServiceWorkOrdersTest extends TestCase
         $this->postJson('/api/v1/service-work-orders/branch-assignments', [
             'branch_id' => $branch->id, 'user_id' => $technician->id, 'reason' => 'Turno de taller QA',
         ])->assertCreated();
+        $this->getJson('/api/v1/service-work-orders/options')->assertOk()
+            ->assertJsonPath('assignments.0.user.id', $technician->id)
+            ->assertJsonPath('assignments.0.user.role', 'service_technician');
         $assignment = ServiceBranchAssignment::query()->where('branch_id', $branch->id)->where('user_id', $technician->id)->sole();
         $this->postJson('/api/v1/service-work-orders/'.$workOrder->id.'/assign', [
             'branch_id' => $branch->id, 'assigned_to' => $technician->id, 'reason' => 'Asignación inicial QA',
