@@ -31,6 +31,24 @@ class ProcessElectronicDocument implements ShouldQueue
                 || $document->status !== 'queued' || $attempt->status !== 'queued') {
                 return false;
             }
+            if (collect(data_get($document->lines_snapshot, 'items', []))->contains(fn (array $line): bool => ($line['line_type'] ?? 'product') === 'service')) {
+                $document->status = 'transmission_blocked';
+                $document->result_code = 'SERVICE_LINE_NOT_TRANSMITTABLE';
+                $document->result_message = 'El envío de documentos con servicios está bloqueado en esta etapa; no se contactó SUNAT.';
+                $document->save();
+                $attempt->status = 'failed';
+                $attempt->response_code = 'service_line_not_supported';
+                $attempt->safe_observations = 'Se bloqueó antes de invocar el transporte.';
+                $attempt->completed_at = now();
+                $attempt->save();
+                ElectronicDocumentEvent::query()->create([
+                    'electronic_document_id' => $document->id, 'actor_id' => null, 'event_type' => 'service_transmission_blocked',
+                    'version_from' => $document->version, 'version_to' => $document->version,
+                    'changed_fields' => ['status', 'result_code'], 'created_at' => now(),
+                ]);
+
+                return false;
+            }
             $document->status = 'processing';
             $document->save();
             $attempt->status = 'processing';

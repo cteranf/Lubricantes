@@ -10,6 +10,8 @@ final class ElectronicDocumentStatus
             'draft' => 'Borrador; no emitido',
             'generating' => 'Generación local en curso',
             'ready_for_summary' => 'Boleta firmada y numerada; pendiente de resumen',
+            'locally_generated' => 'UBL local firmado; no transmitido a SUNAT',
+            'transmission_blocked' => 'Transmisión bloqueada por alcance; no enviado',
             'summary_pending' => 'Incluida en resumen; procesamiento simulado pendiente',
             'summary_uncertain' => 'Resultado simulado incierto; conserva numeración',
             'summary_failed' => 'Falló la simulación local; no fue comunicada a SUNAT',

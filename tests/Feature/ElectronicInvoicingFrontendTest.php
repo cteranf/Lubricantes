@@ -77,6 +77,8 @@ class ElectronicInvoicingFrontendTest extends TestCase
         $this->assertStringContainsString('Se conserva el total comercial mostrado', $checkout);
         $this->assertStringContainsString('Declaraciones SPOT por línea de servicio', $inbox);
         $this->assertStringContainsString('no se agregan automáticamente', strtolower($inbox));
+        $this->assertStringContainsString('La generación UBL local de servicios requiere una evaluación global vigente', $inbox);
+        $this->assertStringNotContainsString('Los servicios continúan bloqueados para generación fiscal en esta etapa', $inbox);
         $this->assertStringContainsString('Evaluación declarada de la operación completa', $inbox);
         $this->assertStringContainsString('/document-spot-assessments', $inbox);
         $this->assertStringContainsString('facts_considered', $inbox);
@@ -85,6 +87,12 @@ class ElectronicInvoicingFrontendTest extends TestCase
         $this->assertStringContainsString('/service-spot-assessments', $inbox);
         $this->assertStringContainsString('/spot-assessments', $inbox);
         $this->assertStringContainsString('spotIdempotencyKeys', $inbox);
+        $this->assertStringContainsString("spotError = ref('')", $inbox);
+        $spotSaveStart = strpos($inbox, 'async function saveDocumentSpotAssessment()');
+        $spotSaveEnd = strpos($inbox, 'async function saveSpotAssessment(line)', $spotSaveStart);
+        $documentSpotSave = substr($inbox, $spotSaveStart, $spotSaveEnd - $spotSaveStart);
+        $this->assertStringContainsString('emissionReadiness.value = null', $documentSpotSave);
+        $this->assertStringContainsString('/readiness`', $documentSpotSave);
         $this->assertStringContainsString('service_spot_assessment_stale', $inbox);
         $this->assertStringContainsString('service_line_not_supported', $inbox);
     }

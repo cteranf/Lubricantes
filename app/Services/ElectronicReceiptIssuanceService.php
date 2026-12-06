@@ -21,6 +21,7 @@ class ElectronicReceiptIssuanceService
         private SunatUblInvoiceBuilder $builder,
         private SunatXmlSignatureService $signer,
         private SunatSchemaBundle $schemas,
+        private ElectronicServiceUblLocalEligibility $serviceEligibility,
     ) {}
 
     public function issue(ElectronicDocument $candidate, User $actor, int $expectedVersion): ElectronicDocument
@@ -29,13 +30,33 @@ class ElectronicReceiptIssuanceService
         abort_unless(app()->environment('testing', 'local'), 409, 'La generación de boletas de prueba está deshabilitada fuera de QA local.');
         abort_unless($candidate->document_type === 'boleta', 409, 'Esta operación solo genera boletas.');
 
+        return $this->generate($candidate, $actor, $expectedVersion, false);
+    }
+
+    public function generateServicesLocally(ElectronicDocument $candidate, User $actor, int $expectedVersion): ElectronicDocument
+    {
+        abort_unless((bool) config('electronic_invoicing.enabled'), 409, 'La facturación electrónica no está habilitada comercialmente.');
+        abort_unless(app()->environment('testing', 'local'), 409, 'La generación local está deshabilitada fuera de QA local.');
+        abort_unless(in_array($candidate->document_type, ['factura', 'boleta'], true), 409, 'Solo se generan factura o boleta nacional en este recorrido.');
+        abort_unless(collect(data_get($candidate->lines_snapshot, 'items', []))->contains(fn (array $line): bool => ($line['line_type'] ?? 'product') === 'service'), 409, 'Esta acción requiere al menos una línea de servicio.');
+
+        return $this->generate($candidate, $actor, $expectedVersion, true);
+    }
+
+    private function generate(ElectronicDocument $candidate, User $actor, int $expectedVersion, bool $servicesLocally): ElectronicDocument
+    {
         $createdFiles = [];
         try {
-            return DB::connection($candidate->getConnectionName())->transaction(function () use ($candidate, $actor, $expectedVersion, &$createdFiles): ElectronicDocument {
+            return DB::connection($candidate->getConnectionName())->transaction(function () use ($candidate, $actor, $expectedVersion, $servicesLocally, &$createdFiles): ElectronicDocument {
                 $order = Order::query()->whereKey($candidate->order_id)->lockForUpdate()->firstOrFail();
                 $document = ElectronicDocument::query()->whereKey($candidate->id)->lockForUpdate()->firstOrFail();
-                abort_unless((int) $document->order_id === (int) $order->id && $document->document_type === 'boleta', 409, 'La boleta ya no corresponde al pedido solicitado.');
-                if ($document->status === 'ready_for_summary' && filled($document->xml_path) && Storage::disk('local')->exists($document->xml_path)) {
+                abort_unless((int) $document->order_id === (int) $order->id
+                    && ($servicesLocally ? in_array($document->document_type, ['factura', 'boleta'], true) : $document->document_type === 'boleta'),
+                    409, 'El documento ya no corresponde al pedido solicitado.');
+                $serviceLines = collect(data_get($document->lines_snapshot, 'items', []))->contains(fn (array $line): bool => ($line['line_type'] ?? 'product') === 'service');
+                abort_if($serviceLines && ! $servicesLocally, 409, 'Las líneas de servicio solo se generan mediante la acción local dedicada; no se comunican a SUNAT ni a resúmenes.');
+                $completedStatus = $servicesLocally ? 'locally_generated' : 'ready_for_summary';
+                if ($document->status === $completedStatus && filled($document->xml_path) && Storage::disk('local')->exists($document->xml_path)) {
                     return $document->load(['events.actor:id,name', 'attempts']);
                 }
                 abort_unless($document->status === 'draft', 409, 'La boleta ya no es un borrador editable.');
@@ -48,7 +69,9 @@ class ElectronicReceiptIssuanceService
                 abort_if($siblings->contains(static fn (ElectronicDocument $sibling): bool => $sibling->status !== 'draft') || $hasSiblingAttempt,
                     409, 'Ya existe otro documento emitido o en proceso para esta venta.');
 
-                $reasons = $this->eligibility->reasons($document, $order);
+                $reasons = $servicesLocally
+                    ? $this->serviceEligibility->reasons($document, $order)
+                    : $this->eligibility->reasons($document, $order);
                 $profileBlockers = array_values(array_intersect($reasons, ElectronicInvoiceEligibility::TAX_PROFILE_BLOCKERS));
                 if ($profileBlockers !== []) {
                     throw new HttpResponseException(response()->json([
@@ -57,16 +80,24 @@ class ElectronicReceiptIssuanceService
                         'blocking_reasons' => $profileBlockers,
                     ], 409));
                 }
-                abort_if($reasons !== [], 409, 'La boleta requiere revisión antes de generar el documento: '.implode(', ', $reasons).'.');
+                abort_if($reasons !== [], 409, $servicesLocally
+                    ? 'El documento requiere revisión antes de generar localmente: '.implode(', ', $reasons).'.'
+                    : 'La boleta requiere revisión antes de generar el documento: '.implode(', ', $reasons).'.');
                 $settings = ElectronicInvoiceSetting::query()->where('singleton_key', 'primary')->lockForUpdate()->first();
-                abort_unless(($settings?->environment ?? 'testing') === 'testing' && ($settings?->connection_type ?? 'direct_sunat') === 'direct_sunat', 409, 'La generación local solo admite configuración de pruebas.');
+                abort_unless(($settings?->environment ?? 'testing') === 'testing'
+                    && ($servicesLocally || ($settings?->connection_type ?? 'direct_sunat') === 'direct_sunat'),
+                    409, 'La generación local solo admite configuración de pruebas.');
                 abort_unless($settings && filled($settings->certificate_path) && Storage::disk('local')->exists($settings->certificate_path)
-                    && $settings->certificate_expires_at?->isFuture() === true, 409, 'Configura un certificado vigente en almacenamiento privado antes de generar la boleta.');
-                abort_unless(class_exists(\ZipArchive::class), 409, 'PHP requiere la extensión ZIP para generar la boleta.');
-                abort_unless($this->schemas->isAvailable(), 409, 'Falta el XSD local configurado para validar el XML de boleta. No se asignó numeración.');
+                    && $settings->certificate_expires_at?->isFuture() === true, 409, 'Configura un certificado vigente en almacenamiento privado antes de generar el documento.');
+                abort_unless(class_exists(\ZipArchive::class), 409, 'PHP requiere la extensión ZIP para generar el documento.');
+                abort_unless($this->schemas->isAvailable(), 409, 'Falta el XSD local configurado para validar el XML. No se asignó numeración.');
+
+                $spotAssessment = $servicesLocally ? $this->serviceEligibility->currentDocumentAssessment($document) : null;
+                abort_if($servicesLocally && ! $spotAssessment, 409, 'La evaluación SPOT vigente cambió. Actualiza el borrador y registra una evaluación aplicable antes de numerar.');
 
                 $issuer = (string) data_get($document->seller_snapshot, 'tax_id_number');
-                $reserved = $this->seriesAllocator->reserve(DB::connection($document->getConnectionName()), $issuer, 'testing', 'boleta', 'B001');
+                $prefix = $document->document_type === 'factura' ? 'F' : 'B';
+                $reserved = $this->seriesAllocator->reserve(DB::connection($document->getConnectionName()), $issuer, 'testing', $document->document_type, $prefix.'001');
                 $now = now();
                 $document->series = $reserved['series'];
                 $document->document_number = $reserved['document_number'];
@@ -78,7 +109,10 @@ class ElectronicReceiptIssuanceService
                 ElectronicDocumentEvent::query()->create([
                     'electronic_document_id' => $document->id, 'actor_id' => $actor->id,
                     'event_type' => 'numbered_and_frozen', 'version_from' => $document->version - 1,
-                    'version_to' => $document->version, 'changed_fields' => ['series', 'document_number', 'snapshots_frozen'], 'created_at' => $now,
+                    'version_to' => $document->version, 'changed_fields' => [
+                        'series', 'document_number', 'snapshots_frozen',
+                        ...($spotAssessment ? ['local_generation' => true, 'document_spot_assessment_id' => $spotAssessment->id, 'document_spot_assessment_version' => $spotAssessment->version, 'document_spot_assessment_fingerprint' => $spotAssessment->operation_fingerprint] : []),
+                    ], 'created_at' => $now,
                 ]);
 
                 $xmlDocument = $this->builder->build($document);
@@ -98,10 +132,10 @@ class ElectronicReceiptIssuanceService
                 $folder = 'electronic-invoices/documents/'.$document->id;
                 $xmlPath = $folder.'/'.$base.'.xml';
                 $zipPath = $folder.'/'.$base.'.zip';
+                $createdFiles[] = $xmlPath;
                 if (! Storage::disk('local')->put($xmlPath, $xml)) {
                     throw new \RuntimeException('El XML de la boleta no pudo guardarse en almacenamiento privado.');
                 }
-                $createdFiles[] = $xmlPath;
                 $tmp = tempnam(sys_get_temp_dir(), 'receipt_xml_');
                 if ($tmp === false) {
                     throw new \RuntimeException('No se pudo crear el archivo temporal del paquete de boleta.');
@@ -113,10 +147,13 @@ class ElectronicReceiptIssuanceService
                         throw new \RuntimeException('No se pudo crear el ZIP privado de la boleta.');
                     }
                     $zipBytes = file_get_contents($tmp);
-                    if (! is_string($zipBytes) || $zipBytes === '' || ! Storage::disk('local')->put($zipPath, $zipBytes)) {
+                    if (! is_string($zipBytes) || $zipBytes === '') {
                         throw new \RuntimeException('El ZIP de la boleta no pudo guardarse en almacenamiento privado.');
                     }
                     $createdFiles[] = $zipPath;
+                    if (! Storage::disk('local')->put($zipPath, $zipBytes)) {
+                        throw new \RuntimeException('El ZIP de la boleta no pudo guardarse en almacenamiento privado.');
+                    }
                 } finally {
                     if (is_file($tmp)) {
                         unlink($tmp);
@@ -126,13 +163,15 @@ class ElectronicReceiptIssuanceService
                 $document->xml_path = $xmlPath;
                 $document->zip_path = $zipPath;
                 $document->xml_hash = hash('sha256', $xml);
-                $document->status = 'ready_for_summary';
-                $document->result_code = 'LOCAL_XML_SIGNED_XSD_VALIDATED';
-                $document->result_message = 'Documento individual firmado y validado localmente. Aún no fue incluido ni comunicado mediante un resumen.';
+                $document->status = $servicesLocally ? 'locally_generated' : 'ready_for_summary';
+                $document->result_code = $servicesLocally ? 'LOCAL_SERVICE_XML_SIGNED_XSD_VALIDATED' : 'LOCAL_XML_SIGNED_XSD_VALIDATED';
+                $document->result_message = $servicesLocally
+                    ? 'Documento generado, firmado y validado localmente. No se creó intento ni envío; no es aceptación de SUNAT.'
+                    : 'Documento individual firmado y validado localmente. Aún no fue incluido ni comunicado mediante un resumen.';
                 $document->save();
                 ElectronicDocumentEvent::query()->create([
                     'electronic_document_id' => $document->id, 'actor_id' => $actor->id,
-                    'event_type' => 'local_xml_generated', 'version_from' => $document->version,
+                    'event_type' => $servicesLocally ? 'local_service_ubl_generated' : 'local_xml_generated', 'version_from' => $document->version,
                     'version_to' => $document->version, 'changed_fields' => ['xml_path', 'zip_path', 'xml_hash', 'status'], 'created_at' => now(),
                 ]);
 

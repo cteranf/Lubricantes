@@ -15,7 +15,7 @@ class ElectronicInvoiceEligibility
         'nrus_factura_not_permitted',
     ];
 
-    public function reasons(ElectronicDocument $document, Order $order): array
+    public function reasons(ElectronicDocument $document, Order $order, bool $allowLocalServiceGeneration = false): array
     {
         $reasons = [];
         $amounts = $document->amounts_snapshot ?? [];
@@ -59,7 +59,9 @@ class ElectronicInvoiceEligibility
             ->map(fn ($versions) => $versions->last());
         foreach ($lines as $line) {
             if (($line['line_type'] ?? 'product') === 'service') {
-                $reasons[] = 'service_line_not_supported';
+                if (! $allowLocalServiceGeneration) {
+                    $reasons[] = 'service_line_not_supported';
+                }
                 if (! in_array($line['service_unit_code'] ?? null, ['ZZ'], true)
                     || ! in_array($line['service_quantity_nature'] ?? null, ['quantifiable', 'non_quantifiable'], true)
                     || (($line['service_quantity_nature'] ?? null) === 'non_quantifiable' && (int) ($line['quantity'] ?? 0) !== 1)) {

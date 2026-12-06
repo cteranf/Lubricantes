@@ -27,8 +27,9 @@ class ElectronicDocumentResource extends JsonResource
                 'cdr' => filled($this->cdr_path),
                 'pdf' => $this->environment === 'testing' && filled($this->series) && filled($this->document_number)
                     && ($this->document_type === 'boleta'
-                        ? in_array($this->status, ['ready_for_summary', 'summary_pending', 'summary_uncertain', 'summary_failed', 'reported', 'summary_rejected'], true) && filled($this->xml_path)
-                        : $this->document_type === 'factura' && in_array($this->status, ['accepted', 'accepted_observed', 'rejected'], true)),
+                        ? in_array($this->status, ['ready_for_summary', 'locally_generated', 'summary_pending', 'summary_uncertain', 'summary_failed', 'reported', 'summary_rejected'], true) && filled($this->xml_path)
+                        : $this->document_type === 'factura' && (in_array($this->status, ['accepted', 'accepted_observed', 'rejected'], true)
+                            || ($this->status === 'locally_generated' && filled($this->xml_path)))),
             ],
             'accepted_at' => $this->accepted_at?->toISOString(),
             'confirmed_at' => $this->confirmed_at?->toISOString(),

@@ -767,6 +767,11 @@ class ElectronicReceiptSummaryTest extends TestCase
                     'status' => $completeTax ? 'complete' : 'review_required', 'missing_fields' => [],
                     'totals' => ['taxable_base_minor' => '100.00', 'exempt_base_minor' => '0.00', 'unaffected_base_minor' => '0.00', 'tax_minor' => '18.00'],
                 ],
+                'tax_profile_snapshot' => [
+                    'declaration_status' => 'declared', 'eligibility_status' => 'reviewed_eligible',
+                    'version' => 1, 'regime_code' => 'general', 'timezone' => config('app.timezone'),
+                ],
+                'tax_profile_blockers' => [],
             ],
             'currency' => 'PEN', 'tax_calculation_status' => $completeTax ? 'complete' : 'review_required', 'version' => 1, 'prepared_at' => now(),
         ]);

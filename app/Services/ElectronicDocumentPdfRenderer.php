@@ -10,8 +10,9 @@ class ElectronicDocumentPdfRenderer
     public function renderTestingInvoice(ElectronicDocument $document): string
     {
         $allowedStatus = $document->document_type === 'boleta'
-            ? in_array($document->status, ['ready_for_summary', 'summary_pending', 'summary_uncertain', 'summary_failed', 'reported', 'summary_rejected'], true) && filled($document->xml_path)
-            : in_array($document->status, ['accepted', 'accepted_observed', 'rejected'], true);
+            ? in_array($document->status, ['ready_for_summary', 'locally_generated', 'summary_pending', 'summary_uncertain', 'summary_failed', 'reported', 'summary_rejected'], true) && filled($document->xml_path)
+            : (in_array($document->status, ['accepted', 'accepted_observed', 'rejected'], true)
+                || ($document->status === 'locally_generated' && filled($document->xml_path)));
         abort_unless(in_array($document->document_type, ['factura', 'boleta'], true)
             && $allowedStatus
             && $document->environment === 'testing'
@@ -24,7 +25,9 @@ class ElectronicDocumentPdfRenderer
             'items' => data_get($document->lines_snapshot, 'items', []),
             'tax' => data_get($document->amounts_snapshot, 'tax_snapshot', []),
             'amounts' => $document->amounts_snapshot ?? [],
-            'statusLabel' => $document->document_type === 'boleta' ? 'Firmada localmente; pendiente de resumen' : $this->statusLabel($document->status),
+            'statusLabel' => $document->status === 'locally_generated'
+                ? 'Generado y validado localmente; no transmitido ni aceptado por SUNAT'
+                : ($document->document_type === 'boleta' ? 'Firmada localmente; pendiente de resumen' : $this->statusLabel($document->status)),
         ])->setPaper('a4')->setOption([
             'isRemoteEnabled' => false,
             'isPhpEnabled' => false,

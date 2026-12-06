@@ -25,6 +25,7 @@ class ElectronicDocumentEmissionService
     {
         abort_unless((bool) config('electronic_invoicing.enabled'), 409, 'La facturación electrónica no está habilitada comercialmente.');
         abort_if($candidate->document_type === 'boleta', 409, 'Las boletas se generan localmente y se comunican únicamente mediante resumen diario.');
+        abort_if(collect(data_get($candidate->lines_snapshot, 'items', []))->contains(fn (array $line): bool => ($line['line_type'] ?? 'product') === 'service'), 409, 'Los documentos con líneas de servicio solo admiten generación local y nunca pueden encolarse ni transmitirse en esta etapa.');
 
         $connection = DB::connection($candidate->getConnectionName());
 

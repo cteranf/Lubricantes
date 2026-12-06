@@ -172,9 +172,21 @@ class SunatUblInvoiceBuilder
         $base = (string) ($tax['base'] ?? $line['subtotal'] ?? '0.00');
         $taxAmount = (string) ($tax['tax'] ?? '0.00');
         $quantity = (int) ($line['quantity'] ?? 0);
+        $lineType = ($line['line_type'] ?? 'product') === 'service' ? 'service' : 'product';
+        $unitCode = $lineType === 'service' ? (string) ($line['service_unit_code'] ?? '') : 'NIU';
+        if ($lineType === 'service' && (blank($line['name'] ?? null)
+            || ! in_array($unitCode, ['ZZ'], true)
+            || ! in_array($line['service_quantity_nature'] ?? null, ['quantifiable', 'non_quantifiable'], true)
+            || (($line['service_quantity_nature'] ?? null) === 'non_quantifiable' && $quantity !== 1))) {
+            throw new \DomainException('The service line is missing a supported unit snapshot.');
+        }
         $item = $this->add($doc, $root, self::CAC, 'cac:InvoiceLine');
         $this->text($doc, $item, self::CBC, 'cbc:ID', (string) $id);
-        $this->text($doc, $item, self::CBC, 'cbc:InvoicedQuantity', (string) $quantity, ['unitCode' => 'NIU']);
+        $this->text($doc, $item, self::CBC, 'cbc:InvoicedQuantity', (string) $quantity, [
+            'unitCode' => $unitCode,
+            'unitCodeListID' => 'UN/ECE rec 20',
+            'unitCodeListAgencyName' => 'United Nations Economic Commission for Europe',
+        ]);
         $this->text($doc, $item, self::CBC, 'cbc:LineExtensionAmount', $base, ['currencyID' => $currency]);
         $this->addTaxTotal($doc, $item, $currency, $taxAmount, [[
             'base' => $base, 'tax' => $taxAmount, 'code' => $code,
@@ -183,7 +195,11 @@ class SunatUblInvoiceBuilder
             'percent' => $code === '10' ? $this->percent($totalRateBasisPoints) : '0.00',
         ]]);
         $product = $this->add($doc, $item, self::CAC, 'cac:Item');
-        $this->text($doc, $product, self::CBC, 'cbc:Description', (string) ($line['name'] ?? 'Producto'));
+        $this->text($doc, $product, self::CBC, 'cbc:Description', (string) ($line['name'] ?? ''));
+        if ($lineType === 'service' && filled($line['code'] ?? null)) {
+            $sellerItem = $this->add($doc, $product, self::CAC, 'cac:SellersItemIdentification');
+            $this->text($doc, $sellerItem, self::CBC, 'cbc:ID', (string) $line['code']);
+        }
         $price = $this->add($doc, $item, self::CAC, 'cac:Price');
         $unitMinor = $this->money->toMinor((string) ($line['unit_price'] ?? '0.00'));
         $denominator = $code === '10' ? 10000 + $totalRateBasisPoints : 10000;

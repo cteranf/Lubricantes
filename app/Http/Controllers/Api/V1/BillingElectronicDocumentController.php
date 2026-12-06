@@ -11,13 +11,14 @@ use App\Services\ElectronicDocumentPdfRenderer;
 use App\Services\ElectronicDocumentService;
 use App\Services\ElectronicDocumentSpotAssessmentService;
 use App\Services\ElectronicReceiptIssuanceService;
+use App\Services\ElectronicServiceUblLocalEligibility;
 use App\Services\ServiceSpotAssessmentService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 
 class BillingElectronicDocumentController extends Controller
 {
-    public function __construct(private ElectronicDocumentService $documents, private ElectronicDocumentEmissionService $emissions, private ElectronicReceiptIssuanceService $receipts, private ElectronicDocumentPdfRenderer $pdf, private ServiceSpotAssessmentService $spotAssessments, private ElectronicDocumentSpotAssessmentService $documentSpotAssessments) {}
+    public function __construct(private ElectronicDocumentService $documents, private ElectronicDocumentEmissionService $emissions, private ElectronicReceiptIssuanceService $receipts, private ElectronicDocumentPdfRenderer $pdf, private ServiceSpotAssessmentService $spotAssessments, private ElectronicDocumentSpotAssessmentService $documentSpotAssessments, private ElectronicServiceUblLocalEligibility $serviceLocalEligibility) {}
 
     public function prepare(Request $request, int $order)
     {
@@ -94,6 +95,20 @@ class BillingElectronicDocumentController extends Controller
         $document = ElectronicDocument::query()->findOrFail($id);
 
         return response()->json(['data' => $this->readinessPayload($document)]);
+    }
+
+    public function generateLocalServices(Request $request, int $id)
+    {
+        abort_unless($request->user()?->isBilling() === true && $request->user()?->is_active, 403, 'Solo Facturación activa puede generar documentos locales.');
+        abort_unless($this->documents->enabled(), 409, 'La facturación electrónica no está habilitada comercialmente.');
+        abort_if(array_diff(array_keys($request->all()), ['version', '_token']) !== [], 422, 'La solicitud contiene campos no permitidos.');
+        $data = $request->validate(['version' => ['required', 'integer', 'min:1']]);
+        $document = $this->receipts->generateServicesLocally(ElectronicDocument::query()->findOrFail($id), $request->user(), (int) $data['version']);
+
+        return response()->json([
+            'message' => 'Documento UBL generado, firmado y validado localmente. No fue enviado a SUNAT ni representa aceptación.',
+            'data' => $this->documentPayload($document),
+        ], 202);
     }
 
     public function serviceSpotAssessments(Request $request, int $id)
@@ -219,10 +234,16 @@ class BillingElectronicDocumentController extends Controller
     /** @return array{status: string, version: int, ready: bool, blocking_reasons: array<int, string>} */
     private function readinessPayload(ElectronicDocument $document): array
     {
+        $document->loadMissing('order');
+        $serviceLocal = collect(data_get($document->lines_snapshot, 'items', []))->contains(fn (array $line): bool => ($line['line_type'] ?? 'product') === 'service')
+            ? $this->serviceLocalEligibility->readiness($document, $document->order)
+            : ['ready' => false, 'blocking_reasons' => ['service_line_required']];
+
         return [
             'status' => $document->status,
             'version' => (int) $document->version,
             ...$this->emissions->readiness($document),
+            'local_service_generation' => $serviceLocal,
         ];
     }
 }

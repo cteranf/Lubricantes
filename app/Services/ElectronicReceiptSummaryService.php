@@ -75,6 +75,7 @@ class ElectronicReceiptSummaryService
             $frozen = [];
             foreach ($documents as $id => $document) {
                 $order = $orders->get($document->order_id);
+                abort_if(collect(data_get($document->lines_snapshot, 'items', []))->contains(fn (array $line): bool => ($line['line_type'] ?? 'product') === 'service'), 409, 'Los documentos con líneas de servicio no se pueden incluir ni comunicar mediante resúmenes en esta etapa.');
                 abort_unless($order && $document->document_type === 'boleta' && $order->requested_receipt_type === 'boleta', 409, 'Solo se admiten boletas solicitadas para la venta correspondiente.');
                 abort_unless($document->status === 'ready_for_summary'
                     && filled($document->series) && (int) $document->document_number > 0 && filled($document->xml_path)

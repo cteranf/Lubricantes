@@ -33,6 +33,9 @@ class DirectSunatGateway implements ElectronicInvoiceGateway
 
     public function send(ElectronicDocument $document, ElectronicDocumentAttempt $attempt): array
     {
+        if (collect(data_get($document->lines_snapshot, 'items', []))->contains(fn (array $line): bool => ($line['line_type'] ?? 'product') === 'service')) {
+            throw new \DomainException('Los documentos con líneas de servicio no pueden usar el transporte SUNAT en esta etapa.');
+        }
         if ($document->document_type !== 'factura') {
             throw new \DomainException('Boletas require the asynchronous daily summary flow.');
         }
