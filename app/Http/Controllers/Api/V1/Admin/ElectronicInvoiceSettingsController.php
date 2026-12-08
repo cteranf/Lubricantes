@@ -74,7 +74,7 @@ class ElectronicInvoiceSettingsController extends Controller
             'sunat_username' => ['sometimes', 'nullable', 'string', 'max:100'],
             'sunat_password' => ['sometimes', 'nullable', 'string', 'max:255'],
             'certificate_password' => ['required_with:certificate', 'string', 'max:255'],
-            'certificate' => ['sometimes', 'file', 'mimes:p12,pfx', 'max:4096'],
+            'certificate' => ['sometimes', 'file', 'extensions:p12,pfx', 'max:4096'],
             'remove_certificate' => ['sometimes', 'boolean'],
         ]);
         $settings = $this->documents->settings();
