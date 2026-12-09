@@ -6,6 +6,90 @@ use Tests\TestCase;
 
 class AdminOrdersFrontendTest extends TestCase
 {
+    public function test_pickup_confirmation_uses_one_inline_form_and_recovers_uncertain_results(): void
+    {
+        $view = file_get_contents(resource_path('js/views/admin/Orders.vue'));
+
+        foreach ([
+            'pickupConfirmationOpen',
+            'Registrar cobro y confirmar recojo',
+            'Medio de cobro',
+            'Efectivo',
+            'Tarjeta en terminal',
+            'Transferencia',
+            "value=\"bank_transfer\"",
+            "value=\"card_terminal\"",
+            'Confirmo que recibí el importe completo de',
+            'pickupMoneyReceived',
+            'function submitPickupConfirmation()',
+            'actionLoading.value) return',
+            'if (pickupNeedsCollection.value && !pickupMoneyReceived.value)',
+            'if (!error.response || error.response.status >= 500) pickupRecoveryRequired.value = true',
+            'pickupConfirmationOpen.value = false',
+            'pickupModalError.value = safeActionErrorMessage(error)',
+            'const wasCollecting = pickupNeedsCollection.value',
+            "toast.add({ severity: 'success', summary: wasCollecting ? 'Cobro y recojo registrados' : 'Recojo confirmado'",
+            "if (action === 'picked') {",
+            'pickupConfirmationOpen.value = true;',
+            'if (!pickupCanConfirm.value) return;',
+            "selectedOrder.value?.delivery_type === 'pickup'",
+            "selectedOrder.value?.payment_method === 'pago_en_sede'",
+            "fulfillment.value?.payment_status === 'approved' || selectedOrder.value?.payment_method === 'pago_en_sede'",
+            "v-if=\"pickupCanConfirm\"",
+            'function recoverPickupState()',
+            'Consultar estado del pedido',
+            'pickupRecoveryRequired.value = true',
+            "fulfillment.value?.payment_status !== 'approved'",
+            'api.post(`/admin/orders/${targetId}/fulfillment/picked-up`, payload)',
+            'api.get(`/admin/orders/${order.id}/fulfillment`)',
+        ] as $expected) {
+            $this->assertStringContainsString($expected, $view);
+        }
+
+        $this->assertStringNotContainsString('Medio: cash, card_terminal, bank_transfer u other', $view);
+        $this->assertStringContainsString('function closePickupConfirmation()', $view);
+        $this->assertStringContainsString('@click="closePickupConfirmation"', $view);
+        $this->assertStringContainsString("import { computed, defineComponent", $view);
+    }
+
+    public function test_order_picking_panel_mounts_with_real_vue_setup_without_reference_error(): void
+    {
+        $script = <<<'JS'
+import { createServer } from 'vite';
+import { createSSRApp } from 'vue';
+import { renderToString } from '@vue/server-renderer';
+import PrimeVue from 'primevue/config';
+import ConfirmationService from 'primevue/confirmationservice';
+import ToastService from 'primevue/toastservice';
+const server = await createServer({ configFile: 'vite.config.js', server: { middlewareMode: true }, appType: 'custom' });
+try {
+    const { default: Panel } = await server.ssrLoadModule('/resources/js/components/admin/OrderPickingPackingPanel.vue');
+    const app = createSSRApp(Panel, { orderId: 91, readOnly: true, summary: { available: false, legacy: false, actions: {}, items: [], incidents: [], history: [] } });
+    app.use(PrimeVue).use(ConfirmationService).use(ToastService);
+    const html = await renderToString(app);
+    if (!html.includes('Picking y packing')) throw new Error('The mounted panel did not render its expected content.');
+    process.stdout.write('mounted');
+} finally {
+    await server.close();
+}
+JS;
+        $process = proc_open(
+            ['node', '--input-type=module', '-e', $script],
+            [['pipe', 'r'], ['pipe', 'w'], ['pipe', 'w']],
+            $pipes,
+            base_path(),
+        );
+        fclose($pipes[0]);
+        $stdout = stream_get_contents($pipes[1]);
+        $stderr = stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        $exit = proc_close($process);
+
+        $this->assertSame(0, $exit, $stderr);
+        $this->assertSame('mounted', trim($stdout));
+    }
+
     public function test_orders_view_statically_retires_the_legacy_approval_action_for_treasury_submissions(): void
     {
         $view = file_get_contents(resource_path('js/views/admin/Orders.vue'));
@@ -512,7 +596,7 @@ class AdminOrdersFrontendTest extends TestCase
         $view = file_get_contents(resource_path('js/views/admin/Orders.vue'));
         $normalized = preg_replace('/\s+/', ' ', $view);
 
-        $this->assertStringContainsString('function closeModal() { invalidateModalActions(); detailSequence++; openingOrderId.value = null; detailLoading.value = false; selectedOrder.value = null;', $normalized);
+        $this->assertStringContainsString('function closeModal() { if (actionLoading.value) return; invalidateModalActions(); detailSequence++; openingOrderId.value = null; detailLoading.value = false; selectedOrder.value = null;', $normalized);
         $this->assertStringContainsString('async function openOrder(order, event = null) { if (detailLoading.value && openingOrderId.value === order.id) return; const isOpeningDialog = selectedOrder.value === null;', $normalized);
         $this->assertStringContainsString('invalidateModalActions(); const sequence = ++detailSequence;', $normalized);
         $this->assertStringContainsString('onBeforeUnmount(() => { componentMounted = false;', $normalized);
@@ -738,7 +822,7 @@ EXPECTED,
         $this->assertStringNotContainsString('available.find(([, enabled]) => enabled)', $normalizedView);
         $this->assertStringContainsString('Boolean(actions.approve_payment || actions.start_preparation || actions.mark_ready', $normalizedView);
         $this->assertStringContainsString('fulfillment.actions?.mark_ready', $view);
-        $this->assertStringContainsString('fulfillment.actions?.mark_picked_up', $view);
+        $this->assertStringContainsString('v-if="pickupCanConfirm"', $view);
         $this->assertStringContainsString('fulfillment.actions?.mark_delivered', $view);
         $this->assertStringContainsString('fulfillment.actions?.cancel', $view);
         $this->assertStringContainsString('role="alert" aria-live="assertive"', $view);

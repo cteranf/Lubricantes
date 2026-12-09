@@ -198,6 +198,40 @@
                 </header>
 
                 <div class="space-y-4 p-3 sm:space-y-5 sm:p-6">
+                    <section v-if="pickupConfirmationOpen && !detailLoading && !detailError" class="rounded-2xl border border-blue-200 bg-white p-4 shadow-sm sm:p-6" aria-labelledby="pickup-confirmation-title">
+                        <template v-if="pickupNeedsCollection">
+                            <h3 id="pickup-confirmation-title" class="text-lg font-bold text-slate-950 sm:text-xl">Registrar cobro y confirmar recojo</h3>
+                            <p class="mt-1 text-sm text-slate-600">Confirma el importe recibido en sede. El pago y el recojo se registrarán juntos.</p>
+                            <dl class="mt-4 grid gap-3 rounded-xl bg-slate-50 p-4 text-sm sm:grid-cols-2">
+                                <div><dt class="text-slate-500">Pedido</dt><dd class="font-semibold text-slate-900">#{{ selectedOrder.id }}</dd></div>
+                                <div><dt class="text-slate-500">Cliente</dt><dd class="font-semibold text-slate-900">{{ selectedOrder.customer_name || selectedOrder.user?.name || 'Cliente no disponible' }}</dd></div>
+                                <div><dt class="text-slate-500">Sede</dt><dd class="font-semibold text-slate-900">{{ selectedOrder.pickup_branch_name_snapshot || 'Sede no disponible' }}</dd></div>
+                                <div><dt class="text-slate-500">Total pendiente</dt><dd class="font-bold tabular-nums text-slate-950">{{ moneyLabel(selectedOrder.total) }}</dd></div>
+                            </dl>
+                            <div class="mt-4 max-w-xl">
+                                <label for="pickup-collection-method" class="block text-sm font-semibold text-slate-800">Medio de cobro</label>
+                                <select id="pickup-collection-method" v-model="pickupCollectionMethod" class="mt-1 min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-700" :disabled="actionLoading || pickupRecoveryRequired">
+                                    <option value="cash">Efectivo</option><option value="card_terminal">Tarjeta en terminal</option><option value="bank_transfer">Transferencia</option><option value="other">Otro</option>
+                                </select>
+                                <label class="mt-4 flex items-start gap-3 rounded-lg border border-slate-200 p-3 text-sm text-slate-800">
+                                    <input v-model="pickupMoneyReceived" type="checkbox" class="mt-1 h-4 w-4 accent-blue-700" :disabled="actionLoading || pickupRecoveryRequired">
+                                    <span>Confirmo que recibí el importe completo de {{ moneyLabel(selectedOrder.total) }}.</span>
+                                </label>
+                            </div>
+                        </template>
+                        <template v-else>
+                            <h3 id="pickup-confirmation-title" class="text-lg font-bold text-slate-950">Confirmar recojo</h3>
+                            <p class="mt-1 text-sm text-slate-700">El pedido ya tiene evidencia de pago completo aprobado. Se confirmará el recojo sin registrar otro cobro.</p>
+                            <p class="mt-3 rounded-lg bg-slate-50 p-3 text-sm"><b>Pedido #{{ selectedOrder.id }}</b> · {{ selectedOrder.customer_name || selectedOrder.user?.name || 'Cliente no disponible' }} · {{ selectedOrder.pickup_branch_name_snapshot || 'Sede no disponible' }} · {{ moneyLabel(selectedOrder.total) }}</p>
+                        </template>
+                        <p v-if="pickupModalError" class="mt-4 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900" role="alert" aria-live="assertive">{{ pickupModalError }}</p>
+                        <p v-if="pickupRecoveryRequired" class="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950" role="status">No se conoce el resultado del envío. Consulta el estado del mismo pedido antes de volver a intentar.</p>
+                        <div class="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+                            <Button v-if="!pickupRecoveryRequired" type="button" label="Cancelar" severity="secondary" outlined :disabled="actionLoading" @click="closePickupConfirmation" />
+                            <Button v-if="pickupRecoveryRequired" type="button" label="Consultar estado del pedido" icon="pi pi-refresh" severity="warn" :disabled="actionLoading" @click="recoverPickupState" />
+                            <Button v-else type="button" :label="pickupNeedsCollection ? 'Registrar cobro y confirmar recojo' : 'Confirmar recojo'" icon="pi pi-box" severity="success" :loading="actionLoading" :disabled="actionLoading || (pickupNeedsCollection && !pickupMoneyReceived)" @click="submitPickupConfirmation" />
+                        </div>
+                    </section>
                     <section v-if="!detailLoading && !detailError && fulfillment.status === 'canceled'" class="rounded-2xl border border-slate-300 bg-slate-100 p-4" aria-live="polite">
                         <h3 class="font-bold text-slate-950">Pedido cancelado</h3>
                         <p v-if="handling?.canceled_at" class="mt-1 text-sm text-slate-700">Cancelado {{ formatDate(handling.canceled_at) }}</p>
@@ -216,6 +250,7 @@
                     <div v-if="detailLoading" class="rounded-xl border border-blue-100 bg-white p-8 text-center text-slate-700" role="status" aria-live="polite"><i class="pi pi-spin pi-spinner mr-2" aria-hidden="true" />Cargando la gestión del pedido…</div>
                     <div v-else-if="detailError" class="flex flex-col gap-3 rounded-xl border border-rose-200 bg-rose-50 p-4 text-rose-900 sm:flex-row sm:items-center sm:justify-between" role="alert" aria-live="assertive"><span>{{ detailError }}</span><Button type="button" label="Reintentar" icon="pi pi-refresh" severity="danger" outlined :disabled="detailLoading" @click="openOrder(selectedOrder)" /></div>
                     <template v-else>
+                        <template v-if="!pickupConfirmationOpen">
                         <template v-for="section in modalSections" :key="section">
                             <section v-if="section === 'service'" class="rounded-2xl border border-blue-200 bg-blue-50 p-4 sm:p-5" aria-labelledby="service-pending-title">
                                 <h3 id="service-pending-title" class="font-bold text-blue-950">Ejecución de servicios</h3>
@@ -234,7 +269,7 @@
                                     <Button v-if="fulfillment.actions?.approve_payment && !selectedOrder.has_payment_submission" type="button" label="Aprobar transferencia" icon="pi pi-check" severity="success" :outlined="primaryActionName !== 'approve'" :disabled="actionLoading" @click="confirmAction('approve')" />
                                     <Button v-if="fulfillment.actions?.start_preparation" type="button" label="Iniciar preparación" icon="pi pi-play" :outlined="primaryActionName !== 'start'" :disabled="actionLoading" @click="confirmAction('start')" />
                                     <Button v-if="fulfillment.actions?.mark_ready" type="button" :label="selectedOrder.delivery_type === 'pickup' ? 'Listo para recoger' : 'Marcar como listo'" icon="pi pi-check-circle" severity="info" :outlined="primaryActionName !== 'ready'" :disabled="actionLoading" @click="confirmAction('ready')" />
-                                    <Button v-if="fulfillment.actions?.mark_picked_up" type="button" label="Confirmar recojo" icon="pi pi-box" severity="success" :outlined="primaryActionName !== 'picked'" :disabled="actionLoading" @click="confirmAction('picked')" />
+                                    <Button v-if="pickupCanConfirm" type="button" label="Confirmar recojo" icon="pi pi-box" severity="success" :outlined="primaryActionName !== 'picked'" :disabled="actionLoading" @click="confirmAction('picked')" />
                                     <Button v-if="fulfillment.actions?.mark_delivered" type="button" label="Marcar como entregado" icon="pi pi-check-circle" severity="success" :outlined="primaryActionName !== 'delivered'" :disabled="actionLoading" @click="confirmAction('delivered')" />
                                     <Button v-if="fulfillment.actions?.cancel" type="button" label="Cancelar pedido" icon="pi pi-ban" severity="danger" outlined :disabled="actionLoading" @click="confirmAction('cancel')" />
                                 </div>
@@ -267,6 +302,7 @@
                                 <summary class="cursor-pointer list-none font-semibold text-slate-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700" :aria-expanded="fulfillmentHistoryExpanded" aria-controls="order-history-content">Historial operativo <span class="text-sm font-normal text-slate-500">({{ fulfillment.history?.length || 0 }})</span></summary>
                                 <div id="order-history-content"><p v-if="!fulfillment.history?.length" class="mt-2 text-sm text-slate-600">Sin transiciones registradas.</p><ol v-else class="mt-3 space-y-3"><li v-for="entry in fulfillment.history" :key="entry.id" class="border-l-2 border-blue-300 py-1 pl-3"><p class="font-semibold text-slate-900">{{ stateLabel(entry.from_status) }} → {{ stateLabel(entry.to_status) }}</p><p class="text-xs text-slate-600">{{ formatDate(entry.created_at) }} · {{ entry.user?.name || 'Sistema' }}</p><p v-if="entry.observation" class="mt-1 text-sm text-slate-700">{{ entry.observation }}</p></li></ol></div>
                             </details>
+                        </template>
                         </template>
                     </template>
                 </div>
@@ -445,6 +481,17 @@ const delivery = ref(null);
 const detailLoading = ref(false);
 const detailError = ref('');
 const actionLoading = ref(false);
+const pickupConfirmationOpen = ref(false);
+const pickupCollectionMethod = ref('cash');
+const pickupMoneyReceived = ref(false);
+const pickupModalError = ref('');
+const pickupRecoveryRequired = ref(false);
+const pickupCanConfirm = computed(() => fulfillment.value?.actions?.mark_picked_up === true
+    && selectedOrder.value?.delivery_type === 'pickup'
+    && (fulfillment.value?.payment_status === 'approved' || selectedOrder.value?.payment_method === 'pago_en_sede'));
+const pickupNeedsCollection = computed(() => pickupCanConfirm.value
+    && selectedOrder.value?.payment_method === 'pago_en_sede'
+    && fulfillment.value?.payment_status !== 'approved');
 const fulfillmentHistoryExpanded = ref(false);
 const openingOrderId = ref(null);
 let detailSequence = 0;
@@ -641,6 +688,7 @@ function trapModalFocus(event) {
     }
 }
 async function closeModal() {
+    if (actionLoading.value) return;
     invalidateModalActions();
     detailSequence++;
     openingOrderId.value = null;
@@ -650,6 +698,7 @@ async function closeModal() {
     handling.value = null;
     delivery.value = null;
     detailError.value = '';
+    closePickupConfirmation();
     await nextTick();
     if (componentMounted && manageTrigger.value?.isConnected && manageTrigger.value.getClientRects().length > 0) {
         manageTrigger.value.focus();
@@ -665,6 +714,15 @@ onBeforeUnmount(() => {
 function handlingUpdated(summary) { handling.value = summary; fulfillment.value.picking_packing = summary; fulfillment.value.actions.mark_ready = Boolean(summary.actions?.mark_ready); }
 async function deliveryUpdated(value) { delivery.value = value; if (value.order?.fulfillment_status === 'delivered' && selectedOrder.value) await openOrder({ ...selectedOrder.value, delivery_type: 'delivery' }); await list.load(); }
 function confirmAction(action) {
+    if (action === 'picked') {
+        if (!pickupCanConfirm.value) return;
+        pickupCollectionMethod.value = 'cash';
+        pickupMoneyReceived.value = false;
+        pickupModalError.value = '';
+        pickupRecoveryRequired.value = false;
+        pickupConfirmationOpen.value = true;
+        return;
+    }
     const messages = { approve: '¿Confirmar la recepción de la transferencia?', start: '¿Iniciar la preparación?', ready: selectedOrder.value.delivery_type === 'pickup' ? '¿Marcar como listo para recoger e iniciar el plazo de 10 días hábiles?' : '¿Marcar como listo?', picked: '¿Confirmar que el cliente recogió el pedido?', delivered: '¿Marcar como entregado?', cancel: selectedOrder.value.service_only ? '¿Cancelar operativamente el pedido? Esto no cambia el pago ni inicia una devolución.' : 'La cancelación afectará la reserva o el inventario consumido.' };
     confirm.require({ message: messages[action], header: 'Confirmación', accept: () => runAction(action) });
 }
@@ -675,7 +733,6 @@ async function runAction(action) {
     const targetModalSequence = modalSequence;
     let payload = { observation: null };
     if (action === 'cancel') { const reason = window.prompt('Motivo obligatorio:'); if (!reason) return; payload = { reason }; }
-    if (action === 'picked' && ['contra_entrega', 'pago_en_sede'].includes(targetOrder.payment_method)) { const method = window.prompt('Medio: cash, card_terminal, bank_transfer u other', 'cash'); if (!method) return; payload = { money_received: true, collection_method: method }; }
     if (!componentMounted || modalSequence !== targetModalSequence || selectedOrder.value?.id !== targetOrderId) return;
     const paths = { approve: 'approve-transfer', start: 'start-preparation', ready: targetOrder.delivery_type === 'pickup' ? 'ready-for-pickup' : 'ready', picked: 'picked-up', delivered: 'delivered', cancel: 'cancel' };
     const sequence = ++actionSequence;
@@ -692,6 +749,69 @@ async function runAction(action) {
         const contextWasCurrent = actionContextIsCurrent(context);
         if (activeActionsByOrder.get(targetOrderId)?.sequence === sequence) activeActionsByOrder.delete(targetOrderId);
         if (contextWasCurrent) actionLoading.value = false;
+    }
+}
+function closePickupConfirmation() {
+    if (actionLoading.value) return;
+    pickupConfirmationOpen.value = false;
+    pickupCollectionMethod.value = 'cash';
+    pickupMoneyReceived.value = false;
+    pickupModalError.value = '';
+    pickupRecoveryRequired.value = false;
+}
+async function submitPickupConfirmation() {
+    const order = selectedOrder.value;
+    if (!order || !pickupConfirmationOpen.value || actionLoading.value) return;
+    if (pickupNeedsCollection.value && !pickupMoneyReceived.value) {
+        pickupModalError.value = 'Confirma que recibiste el importe completo antes de registrar el recojo.';
+        return;
+    }
+    const targetId = order.id;
+    const wasCollecting = pickupNeedsCollection.value;
+    const payload = wasCollecting ? { money_received: true, collection_method: pickupCollectionMethod.value } : {};
+    actionLoading.value = true;
+    pickupModalError.value = '';
+    try {
+        const { data } = await api.post(`/admin/orders/${targetId}/fulfillment/picked-up`, payload);
+        if (selectedOrder.value?.id !== targetId) return;
+        selectedOrder.value = { ...selectedOrder.value, ...(data.order || {}) };
+        fulfillment.value = data.fulfillment;
+        handling.value = data.fulfillment.picking_packing || handling.value;
+        pickupConfirmationOpen.value = false;
+        pickupRecoveryRequired.value = false;
+        toast.add({ severity: 'success', summary: wasCollecting ? 'Cobro y recojo registrados' : 'Recojo confirmado', life: 3000 });
+        await list.load().catch(() => {});
+    } catch (error) {
+        pickupModalError.value = safeActionErrorMessage(error);
+        if (!error.response || error.response.status >= 500) pickupRecoveryRequired.value = true;
+    } finally {
+        actionLoading.value = false;
+    }
+}
+async function recoverPickupState() {
+    if (!selectedOrder.value || actionLoading.value) return;
+    const order = selectedOrder.value;
+    actionLoading.value = true;
+    pickupModalError.value = '';
+    try {
+        const { data } = await api.get(`/admin/orders/${order.id}/fulfillment`);
+        if (selectedOrder.value?.id !== order.id) return;
+        selectedOrder.value = { ...data.order, total: order.total, customer_name: order.customer_name };
+        fulfillment.value = data.fulfillment;
+        handling.value = data.fulfillment.picking_packing || null;
+        if (data.fulfillment.status === 'delivered' || data.fulfillment.picked_up_at) {
+            pickupConfirmationOpen.value = false;
+            pickupRecoveryRequired.value = false;
+            toast.add({ severity: 'success', summary: 'El recojo ya estaba registrado', life: 3000 });
+            await list.load();
+        } else {
+            pickupRecoveryRequired.value = false;
+            pickupModalError.value = 'El pedido sigue listo para recojo y no figura cobrado. Revisa el pago recibido antes de reintentar.';
+        }
+    } catch {
+        pickupModalError.value = 'No se pudo consultar el pedido. Inténtalo nuevamente antes de repetir la operación.';
+    } finally {
+        actionLoading.value = false;
     }
 }
 async function runServiceAction(item, action) {
