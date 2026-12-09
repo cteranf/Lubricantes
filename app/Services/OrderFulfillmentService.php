@@ -48,13 +48,19 @@ class OrderFulfillmentService
                 if ($reservations->count() !== $order->items()->where('line_type', 'product')->count()) {
                     $this->invalid('El pedido no tiene reservas validas para preparar.');
                 }
-                if ($reservations->contains('status', InventoryReservation::EXPIRED) || $reservations->contains('status', InventoryReservation::RELEASED)) {
+                $now = now();
+                $reservationUnavailable = $reservations->contains('status', InventoryReservation::EXPIRED)
+                    || $reservations->contains('status', InventoryReservation::RELEASED)
+                    || $reservations->contains(fn (InventoryReservation $reservation): bool => $reservation->status === InventoryReservation::ACTIVE
+                        && (! $reservation->expires_at || $reservation->expires_at->lessThanOrEqualTo($now)
+                            || ($order->reserved_until && $order->reserved_until->lessThanOrEqualTo($now))));
+                if ($reservationUnavailable) {
                     $this->invalid('La reserva vencio o fue liberada; el pedido no puede prepararse.');
                 }
+                if ($order->payment_status !== 'approved' && ! $this->allowsPreparationBeforePayment($order)) {
+                    $this->invalid('El pago debe estar aprobado antes de preparar este pedido.');
+                }
                 if ($reservations->contains('status', InventoryReservation::ACTIVE)) {
-                    if (! in_array($order->payment_method, ['contra_entrega', 'pago_en_sede'], true) && $order->payment_status !== 'approved') {
-                        $this->invalid('El pago debe estar aprobado antes de preparar este pedido.');
-                    }
                     try {
                         $this->inventory->consumeOrderReservation($order, $user);
                     } catch (InventoryException $e) {
@@ -168,13 +174,14 @@ class OrderFulfillmentService
             $from = $order->effectiveFulfillmentStatus();
             $this->requireState($from, Order::FULFILLMENT_READY, 'El pedido debe estar listo para recojo antes de registrarlo como recogido.');
             $this->assertInventoryConsumed($order);
-            if (in_array($order->payment_method, ['contra_entrega', 'pago_en_sede'], true)) {
-                if (! $moneyReceived || ! $collectionMethod) {
-                    $this->invalid('Debe confirmar el cobro y su medio antes de registrar el recojo.');
+            if (! $this->payments->verifiedFullPaymentFor($order)) {
+                if (! in_array($order->payment_method, ['contra_entrega', 'pago_en_sede'], true) || ! $moneyReceived || ! $collectionMethod) {
+                    $this->invalid('Debe existir un pago completo aprobado verificable o confirmar el cobro en sede antes del recojo.');
                 }
                 $this->payments->confirmCashOnDeliveryCollection($order, $user, $collectionMethod, null, now(), $user);
-            } elseif ($order->payment_status !== 'approved') {
-                $this->invalid('El pago debe estar aprobado antes de registrar el recojo.');
+                if (! $this->payments->verifiedFullPaymentFor($order->refresh())) {
+                    $this->invalid('No se pudo verificar el pago completo; el recojo no fue registrado.');
+                }
             }
             $pickedUpAt = now();
             $order->update(['fulfillment_status' => Order::FULFILLMENT_DELIVERED, 'picked_up_at' => $pickedUpAt, 'delivered_at' => $pickedUpAt, 'delivered_by' => $user->id, 'status' => 'delivered', 'tracking_status' => 'picked_up']);
@@ -303,17 +310,6 @@ class OrderFulfillmentService
         $serviceOnly = $order->isServiceOnly();
         $state = $order->effectiveFulfillmentStatus();
         $legacy = ! $this->inventory->orderUsesReservationFlow($order);
-        $canStart = $state === Order::FULFILLMENT_RESERVED && ($legacy || $order->payment_method === 'contra_entrega' || $order->payment_status === 'approved');
-        $handling = $this->handling->getOperationalSummary($order);
-        // getOperationalSummary may refresh the model; add these ephemeral,
-        // safe presentation attributes only after that work has completed.
-        $hasPaymentSubmission = $order->paymentSubmissions->isNotEmpty();
-        $order->setAttribute('has_payment_submission', $hasPaymentSubmission);
-        $order->append('payment_submission_status');
-        $order->loadMissing('delivery:id,order_id,status');
-        $handlingAllowsReady = ! ($handling['available'] ?? false) || ($handling['actions']['mark_ready'] ?? false);
-        $hasDelivery = $order->delivery !== null;
-        $canMarkReady = $state === Order::FULFILLMENT_PREPARING && $handlingAllowsReady;
         $reservationStatuses = $order->items
             ->map(fn ($item) => EffectiveInventoryReservationStatus::forItem(
                 $order,
@@ -324,6 +320,20 @@ class OrderFulfillmentService
             ->unique()
             ->values();
         $hasExpiredReservation = $reservationStatuses->contains(InventoryReservation::EXPIRED);
+        $hasUnavailableReservation = $hasExpiredReservation || $reservationStatuses->contains(InventoryReservation::RELEASED);
+        $canStart = $state === Order::FULFILLMENT_RESERVED
+            && ! $hasUnavailableReservation
+            && ($legacy || $this->allowsPreparationBeforePayment($order) || $order->payment_status === 'approved');
+        $handling = $this->handling->getOperationalSummary($order);
+        // getOperationalSummary may refresh the model; add these ephemeral,
+        // safe presentation attributes only after that work has completed.
+        $hasPaymentSubmission = $order->paymentSubmissions->isNotEmpty();
+        $order->setAttribute('has_payment_submission', $hasPaymentSubmission);
+        $order->append('payment_submission_status');
+        $order->loadMissing('delivery:id,order_id,status');
+        $handlingAllowsReady = ! ($handling['available'] ?? false) || ($handling['actions']['mark_ready'] ?? false);
+        $hasDelivery = $order->delivery !== null;
+        $canMarkReady = $state === Order::FULFILLMENT_PREPARING && $handlingAllowsReady;
         $serviceLines = $order->items->where('line_type', 'service');
         $servicesUnstarted = $serviceLines->isEmpty() || $serviceLines->every(fn ($item) => $item->serviceExecutionStatus() === 'not_started');
         $actions = ['approve_payment' => $state === Order::FULFILLMENT_RESERVED && $order->payment_method === 'transferencia' && $order->payment_status !== 'approved' && ! $hasPaymentSubmission && ! $hasExpiredReservation, 'start_preparation' => ! $serviceOnly && $canStart, 'mark_ready' => ! $serviceOnly && $canMarkReady, 'mark_ready_for_pickup' => ! $serviceOnly && $canMarkReady && $order->isPickup(), 'mark_picked_up' => ! $serviceOnly && $state === Order::FULFILLMENT_READY && $order->isPickup(), 'mark_delivered' => ! $serviceOnly && $state === Order::FULFILLMENT_READY && ! $order->isPickup() && ! $order->delivery_flow_version, 'manage_delivery' => ! $serviceOnly && $state === Order::FULFILLMENT_READY && ! $order->isPickup() && (bool) $order->delivery_flow_version, 'cancel' => in_array($state, [Order::FULFILLMENT_RESERVED, Order::FULFILLMENT_PREPARING, Order::FULFILLMENT_READY], true) && ! $hasDelivery && $servicesUnstarted];
@@ -440,5 +450,11 @@ class OrderFulfillmentService
         if ($order->isServiceOnly()) {
             $this->invalid('Los servicios permanecen pendientes de coordinación fuera del flujo de preparación y entrega.');
         }
+    }
+
+    private function allowsPreparationBeforePayment(Order $order): bool
+    {
+        return $order->payment_method === 'contra_entrega'
+            || ($order->payment_method === 'pago_en_sede' && $order->isPickup());
     }
 }

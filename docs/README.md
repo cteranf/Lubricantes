@@ -38,6 +38,7 @@ Los informes documentan capacidades y pruebas, no autorizan producción ni demue
 - [Certificación local de pagos remotos](CERTIFICACION_LOCAL_PAGOS_REMOTOS.md)
 - [Certificación local de tablas administrativas](CERTIFICACION_LOCAL_TABLAS_ADMINISTRATIVAS.md)
 - [Certificación local de verificación de correo](CERTIFICACION_LOCAL_VERIFICACION_CORREO.md)
+- [QA de pago en sede y recojo](QA_PAGO_EN_SEDE_RECOJO.md): pasos manuales para preparar un pedido web antes del cobro y registrar cobro/recojo en la operación administrativa existente; no es un flujo POS.
 
 ## Datos territoriales
 

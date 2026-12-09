@@ -4,11 +4,14 @@ namespace Tests\Feature;
 
 use App\Models\Branch;
 use App\Models\InventoryMovement;
+use App\Models\InventoryReservation;
 use App\Models\Order;
 use App\Models\OrderHandlingItem;
 use App\Models\OrderHandlingProcess;
+use App\Models\PaymentTransaction;
 use App\Models\Product;
 use App\Models\User;
+use App\Models\WarehouseInventory;
 use App\Services\InventoryService;
 use App\Services\PickupDeadlineService;
 use App\Services\ShippingRateService;
@@ -176,6 +179,244 @@ class CheckoutPickupBranchTest extends TestCase
         $this->postJson("/api/v1/admin/orders/{$order->id}/fulfillment/picked-up")->assertUnprocessable();
     }
 
+    public function test_pago_en_sede_pickup_can_be_prepared_unpaid_and_collected_atomically_at_pickup(): void
+    {
+        $admin = $this->admin();
+        $branch = $this->branch('PAGO-SEDE'.Str::random(3), true, true, true);
+        $product = $this->product(5);
+        $customer = $this->customer();
+        Sanctum::actingAs($customer);
+        $orderId = $this->postJson('/api/v1/orders', array_merge($this->payload($product, $branch->id), ['payment_method' => 'pago_en_sede']))
+            ->assertCreated()->json('id');
+        $order = Order::with('items.reservation')->findOrFail($orderId);
+        $item = $order->items->sole();
+        $inventoryBefore = $this->inventory($product);
+
+        Sanctum::actingAs($customer);
+        $this->getJson("/api/v1/admin/orders/{$order->id}/fulfillment")->assertForbidden();
+        $this->postJson("/api/v1/admin/orders/{$order->id}/fulfillment/start-preparation")->assertForbidden();
+        $this->postJson("/api/v1/admin/orders/{$order->id}/fulfillment/picked-up", ['money_received' => true, 'collection_method' => 'cash'])->assertForbidden();
+
+        // Collection authority remains on the established admin fulfillment route; it does not grant Treasury route access.
+        $treasury = User::factory()->create(['role' => 'treasury']);
+        Sanctum::actingAs($treasury);
+        $this->getJson('/api/v1/treasury/payment-submissions')->assertOk();
+        $this->getJson("/api/v1/admin/orders/{$order->id}/fulfillment")->assertForbidden();
+        $this->postJson("/api/v1/admin/orders/{$order->id}/fulfillment/start-preparation")->assertForbidden();
+        $this->postJson("/api/v1/admin/orders/{$order->id}/fulfillment/picked-up", ['money_received' => true, 'collection_method' => 'cash'])->assertForbidden();
+        $transfer = Order::create([
+            'user_id' => $customer->id,
+            'status' => 'confirmed',
+            'total' => '20.00',
+            'shipping_info' => [],
+            'payment_method' => 'transferencia',
+            'payment_status' => 'pending',
+            'delivery_type' => 'pickup',
+            'fulfillment_status' => Order::FULFILLMENT_RESERVED,
+            'tracking_status' => 'confirmed',
+        ]);
+        $this->postJson("/api/v1/admin/orders/{$transfer->id}/fulfillment/approve-transfer")->assertForbidden();
+
+        Sanctum::actingAs($admin);
+        $this->getJson('/api/v1/treasury/payment-submissions')->assertForbidden();
+        $this->getJson("/api/v1/admin/orders/{$order->id}/fulfillment")
+            ->assertOk()->assertJsonPath('fulfillment.actions.start_preparation', true);
+        $this->postJson("/api/v1/admin/orders/{$order->id}/fulfillment/start-preparation")
+            ->assertOk()->assertJsonPath('fulfillment.status', 'preparing')->assertJsonPath('fulfillment.payment_status', 'pending');
+        $inventoryAfterStart = $this->inventory($product);
+        $this->assertSame((int) $inventoryBefore->quantity - 2, (int) $inventoryAfterStart->quantity);
+        $this->assertSame(0, (int) $inventoryAfterStart->reserved_quantity);
+        $this->assertDatabaseHas('inventory_reservations', ['order_item_id' => $item->id, 'status' => InventoryReservation::CONSUMED]);
+        $this->assertSame(1, InventoryMovement::where('idempotency_key', 'sale-order-item-'.$item->id)->count());
+        $this->assertDatabaseCount('payment_transactions', 0);
+
+        $base = "/api/v1/admin/orders/{$order->id}";
+        $this->postJson($base.'/picking/start')->assertOk();
+        $this->patchJson($base.'/picking/items/'.$item->id, ['picked_quantity' => $item->quantity])->assertOk();
+        $this->postJson($base.'/picking/complete')->assertOk();
+        $this->postJson($base.'/packing/start')->assertOk();
+        $this->patchJson($base.'/packing/items/'.$item->id, ['packed_quantity' => $item->quantity])->assertOk();
+        $this->postJson($base.'/packing/complete')->assertOk();
+        $this->postJson("/api/v1/admin/orders/{$order->id}/fulfillment/ready-for-pickup")
+            ->assertOk()->assertJsonPath('fulfillment.status', 'ready')->assertJsonPath('fulfillment.payment_status', 'pending');
+
+        $this->postJson("/api/v1/admin/orders/{$order->id}/fulfillment/picked-up")->assertUnprocessable();
+        $this->assertDatabaseHas('orders', ['id' => $order->id, 'fulfillment_status' => Order::FULFILLMENT_READY, 'payment_status' => 'pending']);
+        $this->assertDatabaseCount('payment_transactions', 0);
+
+        $this->postJson("/api/v1/admin/orders/{$order->id}/fulfillment/picked-up", ['money_received' => true, 'collection_method' => 'cash'])
+            ->assertOk()->assertJsonPath('fulfillment.status', 'delivered')->assertJsonPath('fulfillment.payment_status', 'approved');
+        $this->assertDatabaseHas('orders', ['id' => $order->id, 'tracking_status' => 'picked_up', 'payment_status' => 'approved']);
+        $this->assertDatabaseHas('payment_transactions', [
+            'order_id' => $order->id,
+            'payment_method' => 'pago_en_sede',
+            'transaction_type' => PaymentTransaction::PAYMENT,
+            'status' => PaymentTransaction::APPROVED,
+            'amount' => $order->total,
+            'idempotency_key' => 'cod-collection-order-'.$order->id,
+            'currency' => 'PEN',
+            'collection_method' => 'cash',
+            'collected_by' => $admin->id,
+            'confirmed_by' => $admin->id,
+        ]);
+        $collection = PaymentTransaction::where('idempotency_key', 'cod-collection-order-'.$order->id)->firstOrFail();
+        $this->assertNotNull($collection->collected_at);
+        $this->assertNotNull($collection->confirmed_at);
+        $this->assertSame('delivery_confirmation', data_get($collection->metadata, 'source'));
+        $this->assertSame((string) $order->total, data_get($collection->metadata, 'order_total_snapshot'));
+        $this->assertSame(1, PaymentTransaction::where('order_id', $order->id)->where('transaction_type', PaymentTransaction::PAYMENT)->where('status', PaymentTransaction::APPROVED)->count());
+        $this->assertSame(1, InventoryMovement::where('idempotency_key', 'sale-order-item-'.$item->id)->count());
+        $this->assertSame((int) $inventoryAfterStart->quantity, (int) $this->inventory($product)->quantity);
+
+        $this->postJson("/api/v1/admin/orders/{$order->id}/fulfillment/picked-up", ['money_received' => true, 'collection_method' => 'cash'])->assertUnprocessable();
+        $this->assertSame(1, PaymentTransaction::where('order_id', $order->id)->where('transaction_type', PaymentTransaction::PAYMENT)->count());
+        $this->assertSame(1, InventoryMovement::where('idempotency_key', 'sale-order-item-'.$item->id)->count());
+    }
+
+    public function test_pickup_does_not_accept_approved_projection_without_full_payment_evidence(): void
+    {
+        $admin = $this->admin();
+        $branch = $this->branch('PAGO-SIN-EVIDENCIA'.Str::random(3), true, true, true);
+        $product = $this->product(4);
+        Sanctum::actingAs($this->customer());
+        $orderId = $this->postJson('/api/v1/orders', $this->payload($product, $branch->id))->assertCreated()->json('id');
+        $order = Order::with('items')->findOrFail($orderId);
+        $order->update(['payment_status' => 'approved', 'paid_at' => now()]);
+        Sanctum::actingAs($admin);
+        $this->postJson("/api/v1/admin/orders/{$orderId}/fulfillment/start-preparation")->assertOk();
+        $item = $order->items->sole();
+        $base = "/api/v1/admin/orders/{$orderId}";
+        $this->postJson($base.'/picking/start')->assertOk();
+        $this->patchJson($base.'/picking/items/'.$item->id, ['picked_quantity' => $item->quantity])->assertOk();
+        $this->postJson($base.'/picking/complete')->assertOk();
+        $this->postJson($base.'/packing/start')->assertOk();
+        $this->patchJson($base.'/packing/items/'.$item->id, ['packed_quantity' => $item->quantity])->assertOk();
+        $this->postJson($base.'/packing/complete')->assertOk();
+        $this->postJson("/api/v1/admin/orders/{$orderId}/fulfillment/ready-for-pickup")->assertOk();
+
+        $this->postJson("/api/v1/admin/orders/{$orderId}/fulfillment/picked-up")->assertUnprocessable();
+        $this->assertDatabaseHas('orders', ['id' => $orderId, 'fulfillment_status' => Order::FULFILLMENT_READY]);
+        $this->assertDatabaseCount('payment_transactions', 0);
+    }
+
+    public function test_unpaid_pago_en_sede_cannot_prepare_if_the_order_is_not_pickup(): void
+    {
+        $admin = $this->admin();
+        $branch = $this->branch('PAGO-SEDE-REGLA'.Str::random(3), true, true, true);
+        $product = $this->product(3);
+        Sanctum::actingAs($this->customer());
+        $orderId = $this->postJson('/api/v1/orders', array_merge($this->payload($product, $branch->id), ['payment_method' => 'pago_en_sede']))
+            ->assertCreated()->json('id');
+        $order = Order::with('items.reservation')->findOrFail($orderId);
+        $order->update(['delivery_type' => 'delivery']);
+        $movementCountBefore = InventoryMovement::count();
+        Sanctum::actingAs($admin);
+
+        $this->getJson("/api/v1/admin/orders/{$orderId}/fulfillment")
+            ->assertOk()->assertJsonPath('fulfillment.actions.start_preparation', false);
+        $this->postJson("/api/v1/admin/orders/{$orderId}/fulfillment/start-preparation")->assertUnprocessable();
+        $this->assertDatabaseHas('orders', ['id' => $orderId, 'fulfillment_status' => Order::FULFILLMENT_RESERVED, 'payment_status' => 'pending']);
+        $this->assertDatabaseHas('inventory_reservations', ['order_id' => $orderId, 'status' => InventoryReservation::ACTIVE]);
+        $this->assertSame(3, (int) $this->inventory($product)->quantity);
+        $this->assertDatabaseCount('order_handling_processes', 0);
+        $this->assertSame($movementCountBefore, InventoryMovement::count());
+    }
+
+    public function test_expired_pago_en_sede_pickup_reservation_stays_blocked(): void
+    {
+        $admin = $this->admin();
+        $branch = $this->branch('PAGO-SEDE-VENCIDA'.Str::random(3), true, true, true);
+        $product = $this->product(3);
+        Sanctum::actingAs($this->customer());
+        $orderId = $this->postJson('/api/v1/orders', array_merge($this->payload($product, $branch->id), ['payment_method' => 'pago_en_sede']))
+            ->assertCreated()->json('id');
+        $order = Order::with('items.reservation')->findOrFail($orderId);
+        InventoryReservation::where('order_id', $orderId)->update(['expires_at' => now()->subSecond()]);
+        Sanctum::actingAs($admin);
+
+        $this->getJson("/api/v1/admin/orders/{$orderId}/fulfillment")
+            ->assertOk()->assertJsonPath('fulfillment.reservation_status', InventoryReservation::EXPIRED)
+            ->assertJsonPath('fulfillment.actions.start_preparation', false);
+        $this->postJson("/api/v1/admin/orders/{$orderId}/fulfillment/start-preparation")->assertUnprocessable();
+        $this->assertDatabaseHas('orders', ['id' => $orderId, 'fulfillment_status' => Order::FULFILLMENT_RESERVED, 'payment_status' => 'pending']);
+        $this->assertDatabaseHas('inventory_reservations', ['order_id' => $orderId, 'status' => InventoryReservation::ACTIVE]);
+        $this->assertSame(3, (int) $this->inventory($product)->quantity);
+        $this->assertDatabaseCount('order_handling_processes', 0);
+    }
+
+    public function test_incoherent_existing_payment_cannot_partially_finalize_pickup(): void
+    {
+        $admin = $this->admin();
+        $branch = $this->branch('PAGO-SEDE-ROLLBACK'.Str::random(3), true, true, true);
+        $product = $this->product(3);
+        Sanctum::actingAs($this->customer());
+        $orderId = $this->postJson('/api/v1/orders', array_merge($this->payload($product, $branch->id), ['payment_method' => 'pago_en_sede']))
+            ->assertCreated()->json('id');
+        $order = Order::with('items')->findOrFail($orderId);
+        $item = $order->items->sole();
+        Sanctum::actingAs($admin);
+        $this->postJson("/api/v1/admin/orders/{$orderId}/fulfillment/start-preparation")->assertOk();
+        $base = "/api/v1/admin/orders/{$orderId}";
+        $this->postJson($base.'/picking/start')->assertOk();
+        $this->patchJson($base.'/picking/items/'.$item->id, ['picked_quantity' => $item->quantity])->assertOk();
+        $this->postJson($base.'/picking/complete')->assertOk();
+        $this->postJson($base.'/packing/start')->assertOk();
+        $this->patchJson($base.'/packing/items/'.$item->id, ['packed_quantity' => $item->quantity])->assertOk();
+        $this->postJson($base.'/packing/complete')->assertOk();
+        $this->postJson("/api/v1/admin/orders/{$orderId}/fulfillment/ready-for-pickup")->assertOk();
+        PaymentTransaction::query()->create([
+            'order_id' => $orderId,
+            'payment_method' => 'pago_en_sede',
+            'transaction_type' => PaymentTransaction::PAYMENT,
+            'status' => PaymentTransaction::APPROVED,
+            'amount' => '1.00',
+            'currency' => 'PEN',
+            'idempotency_key' => 'malformed-pickup-payment-'.$orderId,
+            'approved_scope_key' => PaymentTransaction::approvedScopeKeyForOrder((int) $orderId),
+            'confirmed_at' => now(),
+        ]);
+
+        $this->postJson("/api/v1/admin/orders/{$orderId}/fulfillment/picked-up", ['money_received' => true, 'collection_method' => 'cash'])->assertUnprocessable();
+        $this->assertDatabaseHas('orders', ['id' => $orderId, 'fulfillment_status' => Order::FULFILLMENT_READY, 'payment_status' => 'pending', 'picked_up_at' => null]);
+        $this->assertDatabaseHas('payment_transactions', ['idempotency_key' => 'malformed-pickup-payment-'.$orderId, 'amount' => '1.00']);
+        $this->assertDatabaseMissing('payment_transactions', ['idempotency_key' => 'cod-collection-order-'.$orderId]);
+        $this->assertSame(1, InventoryMovement::where('idempotency_key', 'sale-order-item-'.$item->id)->count());
+    }
+
+    public function test_pickup_accepts_card_only_after_a_full_approved_transaction_exists(): void
+    {
+        config()->set('payment.default_gateway', 'mock');
+        config()->set('payment.mock.enabled', true);
+        $admin = $this->admin();
+        $branch = $this->branch('TARJETA-SEDE'.Str::random(3), true, true, true);
+        $product = $this->product(4);
+        Sanctum::actingAs($this->customer());
+        $orderId = $this->postJson('/api/v1/orders', array_merge($this->payload($product, $branch->id), ['payment_method' => 'card']))
+            ->assertCreated()->json('id');
+        $order = Order::with('items')->findOrFail($orderId);
+        $item = $order->items->sole();
+        $this->postJson('/api/v1/payment/webhook', ['payment_id' => 'QA-PICKUP-CARD-'.$orderId, 'order_id' => $orderId])->assertOk();
+        $payment = PaymentTransaction::where('order_id', $orderId)->where('status', PaymentTransaction::APPROVED)->firstOrFail();
+        $this->assertSame($order->total, $payment->amount);
+
+        Sanctum::actingAs($admin);
+        $this->postJson("/api/v1/admin/orders/{$orderId}/fulfillment/start-preparation")->assertOk();
+        $base = "/api/v1/admin/orders/{$orderId}";
+        $this->postJson($base.'/picking/start')->assertOk();
+        $this->patchJson($base.'/picking/items/'.$item->id, ['picked_quantity' => $item->quantity])->assertOk();
+        $this->postJson($base.'/picking/complete')->assertOk();
+        $this->postJson($base.'/packing/start')->assertOk();
+        $this->patchJson($base.'/packing/items/'.$item->id, ['packed_quantity' => $item->quantity])->assertOk();
+        $this->postJson($base.'/packing/complete')->assertOk();
+        $this->postJson("/api/v1/admin/orders/{$orderId}/fulfillment/ready-for-pickup")->assertOk();
+        $this->postJson("/api/v1/admin/orders/{$orderId}/fulfillment/picked-up")->assertOk();
+
+        $this->assertDatabaseHas('orders', ['id' => $orderId, 'payment_status' => 'approved', 'tracking_status' => 'picked_up']);
+        $this->assertSame(1, PaymentTransaction::where('order_id', $orderId)->where('transaction_type', PaymentTransaction::PAYMENT)->where('status', PaymentTransaction::APPROVED)->count());
+        $this->assertDatabaseMissing('payment_transactions', ['idempotency_key' => 'cod-collection-order-'.$orderId]);
+        $this->assertSame(1, InventoryMovement::where('idempotency_key', 'sale-order-item-'.$item->id)->count());
+    }
+
     public function test_delivery_cannot_use_pickup_actions_and_customer_is_forbidden(): void
     {
         $admin = $this->admin();
@@ -184,6 +425,15 @@ class CheckoutPickupBranchTest extends TestCase
         $this->postJson("/api/v1/admin/orders/{$delivery->id}/fulfillment/ready-for-pickup")->assertUnprocessable();
         Sanctum::actingAs($this->customer());
         $this->postJson("/api/v1/admin/orders/{$delivery->id}/fulfillment/picked-up")->assertForbidden();
+
+        $inactiveAdmin = User::factory()->create(['role' => 'admin', 'is_active' => false]);
+        Sanctum::actingAs($inactiveAdmin);
+        $this->getJson("/api/v1/admin/orders/{$delivery->id}/fulfillment")
+            ->assertForbidden()->assertJsonPath('code', 'account_inactive');
+        $this->postJson("/api/v1/admin/orders/{$delivery->id}/fulfillment/start-preparation")
+            ->assertForbidden()->assertJsonPath('code', 'account_inactive');
+        $this->postJson("/api/v1/admin/orders/{$delivery->id}/fulfillment/picked-up")
+            ->assertForbidden()->assertJsonPath('code', 'account_inactive');
     }
 
     public function test_expired_paid_pickup_is_derived_without_canceling_or_touching_inventory(): void
@@ -219,6 +469,27 @@ class CheckoutPickupBranchTest extends TestCase
         $order = Order::findOrFail($id);
         Sanctum::actingAs($admin);
         $this->postJson("/api/v1/admin/orders/{$id}/fulfillment/approve-transfer")->assertOk();
+        PaymentTransaction::query()->create([
+            'order_id' => $id,
+            'payment_method' => 'transferencia',
+            'transaction_type' => PaymentTransaction::PAYMENT,
+            'status' => PaymentTransaction::APPROVED,
+            'amount' => '10.00',
+            'currency' => 'PEN',
+            'idempotency_key' => 'pickup-approved-transfer-part-1-'.$id,
+            'confirmed_at' => now(),
+        ]);
+        PaymentTransaction::query()->create([
+            'order_id' => $id,
+            'payment_method' => 'transferencia',
+            'transaction_type' => PaymentTransaction::PAYMENT,
+            'status' => PaymentTransaction::APPROVED,
+            'amount' => '10.00',
+            'currency' => 'PEN',
+            'idempotency_key' => 'pickup-approved-transfer-part-2-'.$id,
+            'approved_scope_key' => PaymentTransaction::approvedScopeKeyForOrder((int) $id),
+            'confirmed_at' => now(),
+        ]);
         $this->postJson("/api/v1/admin/orders/{$id}/fulfillment/start-preparation")->assertOk();
         $process = OrderHandlingProcess::where('order_id', $id)->firstOrFail();
         $process->update(['picking_status' => 'completed', 'packing_status' => 'completed']);
@@ -243,6 +514,15 @@ class CheckoutPickupBranchTest extends TestCase
         app(InventoryService::class)->initializeProduct($product, $stock, app(InventoryService::class)->defaultWarehouse());
 
         return $product;
+    }
+
+    private function inventory(Product $product): WarehouseInventory
+    {
+        return WarehouseInventory::query()
+            ->where('product_id', $product->id)
+            ->where('warehouse_id', app(InventoryService::class)->defaultWarehouse()->id)
+            ->firstOrFail()
+            ->refresh();
     }
 
     private function admin(): User

@@ -286,6 +286,42 @@ class OrderPaymentService
             ->first();
     }
 
+    /** Returns only canonical financial evidence for a fully settled order. */
+    public function verifiedFullPaymentFor(Order $order): ?PaymentTransaction
+    {
+        if ($order->payment_status !== PaymentTransaction::APPROVED || ! $order->paid_at) {
+            return null;
+        }
+
+        $payments = PaymentTransaction::query()
+            ->where('order_id', $order->id)
+            ->where('transaction_type', PaymentTransaction::PAYMENT)
+            ->where('status', PaymentTransaction::APPROVED)
+            ->orderBy('id')
+            ->get();
+        $scopeKey = PaymentTransaction::approvedScopeKeyForOrder((int) $order->id);
+        $settlementPayments = $payments->where('approved_scope_key', $scopeKey)->values();
+        if ($settlementPayments->count() !== 1) {
+            return null;
+        }
+        $transaction = $settlementPayments->first();
+
+        if ($payments->isEmpty()
+            || $payments->contains(fn (PaymentTransaction $payment): bool => $payment->payment_method !== $order->payment_method
+                || $payment->currency !== config('payment.currency', 'PEN')
+                || ! $payment->confirmed_at)) {
+            return null;
+        }
+
+        $money = app(MoneyService::class);
+        $approvedTotal = $payments->sum(fn (PaymentTransaction $payment): int => $money->toMinor((string) $payment->amount));
+        if ($approvedTotal !== $money->toMinor((string) $order->total)) {
+            return null;
+        }
+
+        return $transaction;
+    }
+
     private function approvedTransactionForOrder(Order $order): ?PaymentTransaction
     {
         return PaymentTransaction::where('order_id', $order->id)
