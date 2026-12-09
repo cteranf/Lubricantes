@@ -18,6 +18,9 @@ class ElectronicDocumentJobOutboxPublisher
 
     public function publishPending(int $limit = 100, ?int $documentId = null): int
     {
+        if (app(ElectronicInvoicingMode::class)->blocksExternalTransport()) {
+            return 0;
+        }
         $defaultConnection = (string) config('database.default');
         $queueDatabase = config('queue.connections.database.connection') ?: $defaultConnection;
         if ($queueDatabase !== $defaultConnection) {

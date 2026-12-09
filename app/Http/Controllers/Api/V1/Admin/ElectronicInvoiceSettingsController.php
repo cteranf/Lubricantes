@@ -10,6 +10,7 @@ use App\Models\ElectronicDocumentSeries;
 use App\Models\ElectronicInvoiceSetting;
 use App\Services\ElectronicDocumentService;
 use App\Services\ElectronicInvoiceCredentialService;
+use App\Services\ElectronicInvoicingMode;
 use App\Services\OrderTaxCalculationService;
 use App\Services\SunatSchemaBundle;
 use Illuminate\Http\Request;
@@ -19,7 +20,7 @@ use Illuminate\Support\Facades\Storage;
 
 class ElectronicInvoiceSettingsController extends Controller
 {
-    public function __construct(private ElectronicDocumentService $documents, private OrderTaxCalculationService $taxes, private ElectronicInvoiceCredentialService $credentials) {}
+    public function __construct(private ElectronicDocumentService $documents, private OrderTaxCalculationService $taxes, private ElectronicInvoiceCredentialService $credentials, private ElectronicInvoicingMode $mode) {}
 
     public function show()
     {
@@ -37,10 +38,14 @@ class ElectronicInvoiceSettingsController extends Controller
             'durable_queue' => Schema::hasTable('jobs') && Schema::hasTable('electronic_document_outbox'),
             'official_schema' => app(SunatSchemaBundle::class)->isAvailable(),
             'commercial_enabled' => $this->documents->enabled(),
+            'local_only' => $this->mode->stagingLocalOnly(),
+            'external_transport_enabled' => ! $this->mode->blocksExternalTransport(),
         ];
 
         return response()->json(['data' => [
             'commercial_enabled' => $this->documents->enabled(),
+            'local_only' => $this->mode->stagingLocalOnly(),
+            'external_transport_enabled' => ! $this->mode->blocksExternalTransport(),
             'connection_type' => $settings['connection_type'],
             'provider_name' => $settings['provider_name'],
             'environment' => $settings['environment'],
@@ -51,7 +56,8 @@ class ElectronicInvoiceSettingsController extends Controller
                 && $requirements['xml_openssl_runtime']
                 && $requirements['zip_runtime']
                 && $requirements['durable_queue']
-                && $requirements['official_schema'],
+                && $requirements['official_schema']
+                && $requirements['external_transport_enabled'],
             'certificate_present' => filled(ElectronicInvoiceSetting::query()->where('singleton_key', 'primary')->value('certificate_path')),
             'certificate_expires_at' => ElectronicInvoiceSetting::query()->where('singleton_key', 'primary')->value('certificate_expires_at'),
             'series' => $this->seriesSummary(),
@@ -100,7 +106,8 @@ class ElectronicInvoiceSettingsController extends Controller
                 && class_exists(\ZipArchive::class)
                 && Schema::hasTable('jobs')
                 && Schema::hasTable('electronic_document_outbox')
-                && app(SunatSchemaBundle::class)->isAvailable(),
+                && app(SunatSchemaBundle::class)->isAvailable()
+                && ! $this->mode->blocksExternalTransport(),
             'certificate_present' => filled($saved->certificate_path),
             'certificate_expires_at' => $saved->certificate_expires_at?->toISOString(),
         ]]);

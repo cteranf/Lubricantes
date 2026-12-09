@@ -9,6 +9,7 @@ use App\Models\ElectronicReceiptSummary;
 use App\Models\ElectronicReceiptSummaryAttempt;
 use App\Models\ElectronicReceiptSummaryEvent;
 use App\Models\ElectronicReceiptSummaryItem;
+use App\Services\ElectronicInvoicingMode;
 use App\Services\ElectronicReceiptSummaryCommunicationService;
 use App\Services\SunatBetaElectronicReceiptSummaryTransport;
 use App\Services\SunatSchemaBundle;
@@ -55,15 +56,18 @@ class ProcessElectronicReceiptSummary implements ShouldQueue
         $transmissionStarted = false;
         $betaMode = false;
         try {
-            abort_unless(app()->environment('testing', 'local'), 409, 'Daily receipt summary communication is disabled outside local QA.');
+            abort_unless(app(ElectronicInvoicingMode::class)->allowsLocalSimulation(), 409, 'Daily receipt summary communication is disabled outside local QA or staging local-only.');
             $summary = ElectronicReceiptSummary::query()->with('items.document')->findOrFail($this->summaryId);
             $mode = (string) data_get($summary->snapshot, 'communication_mode', 'local_simulation');
             $betaMode = $mode === 'sunat_beta';
             abort_unless(in_array($mode, ['local_simulation', 'sunat_beta'], true), 409, 'The summary communication mode is not supported.');
             if ($betaMode) {
-                abort_unless((bool) config('electronic_invoicing.receipt_beta.enabled') && $summary->environment === 'testing', 409,
+                abort_unless(! app(ElectronicInvoicingMode::class)->blocksExternalTransport()
+                    && (bool) config('electronic_invoicing.receipt_beta.enabled') && $summary->environment === 'testing', 409,
                     'SUNAT Beta transport is disabled; preserve the confirmed summary without sending.');
             }
+            abort_unless(app(ElectronicInvoicingMode::class)->allowsLocalSimulation(), 409,
+                'El procesamiento de resúmenes locales solo está habilitado en QA local o staging local-only.');
             $settings = ElectronicInvoiceSetting::query()->where('singleton_key', 'primary')->firstOrFail();
             $certificate = $settings->certificate_path ? Storage::disk('local')->get($settings->certificate_path) : null;
             if (! is_string($certificate) || $certificate === '') {

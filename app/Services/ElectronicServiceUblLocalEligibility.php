@@ -15,6 +15,7 @@ class ElectronicServiceUblLocalEligibility
         private ElectronicInvoiceEligibility $eligibility,
         private ElectronicDocumentSpotAssessmentService $spotAssessments,
         private MoneyService $money,
+        private ElectronicInvoicingMode $mode,
     ) {}
 
     /** @return array<int, string> */
@@ -92,7 +93,7 @@ class ElectronicServiceUblLocalEligibility
         if (! (bool) config('electronic_invoicing.enabled')) {
             $reasons[] = 'commercial_module_disabled';
         }
-        if (! app()->environment('testing', 'local')) {
+        if (! $this->mode->allowsLocalGeneration()) {
             $reasons[] = 'test_environment_only';
         }
         if (($settings?->environment ?? 'testing') !== 'testing') {

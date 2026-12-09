@@ -11,6 +11,7 @@ use App\Models\ElectronicReceiptSummaryEvent;
 use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\User;
+use App\Services\ElectronicInvoicingMode;
 use App\Services\ElectronicReceiptIssuanceService;
 use App\Services\ElectronicReceiptSummaryCommunicationService;
 use App\Services\ElectronicReceiptSummaryOutboxPublisher;
@@ -23,6 +24,7 @@ use App\Services\SunatXmlSignatureService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Laravel\Sanctum\Sanctum;
@@ -51,6 +53,7 @@ class ElectronicReceiptSummaryTest extends TestCase
         }
         config([
             'electronic_invoicing.enabled' => true,
+            'electronic_invoicing.local_only' => false,
             'electronic_invoicing.sunat.xsd_directory' => resource_path('sunat/xsd'),
             'electronic_invoicing.sunat.invoice_xsd' => resource_path('sunat/xsd/Archivos XSD/2.1/maindoc/UBL-Invoice-2.1.xsd'),
             'electronic_invoicing.sunat.summary_xsd' => resource_path('sunat/xsd/Archivos XSD/2.0/maindoc/UBLPE-SummaryDocuments-1.0.xsd'),
@@ -81,7 +84,8 @@ class ElectronicReceiptSummaryTest extends TestCase
 
         $response = $this->postJson('/api/v1/billing/receipt-summaries', [
             'documents' => [['id' => $document->id, 'version' => $document->version]],
-        ])->assertAccepted()->assertJsonPath('data.status', 'queued')
+        ]);
+        $response->assertAccepted()->assertJsonPath('data.status', 'queued')
             ->assertJsonPath('data.communication_mode', 'local_simulation');
 
         $summary = ElectronicReceiptSummary::query()->with('items.document')->findOrFail($response->json('data.id'));
@@ -661,6 +665,70 @@ class ElectronicReceiptSummaryTest extends TestCase
             $this->assertSame(409, $exception->getStatusCode());
         }
         Http::assertNothingSent();
+    }
+
+    public function test_staging_local_only_forces_simulated_summaries_and_blocks_existing_beta_jobs_and_queries(): void
+    {
+        $this->app->detectEnvironment(static fn (): string => 'staging');
+        config([
+            'electronic_invoicing.local_only' => true,
+            'electronic_invoicing.receipt_beta.enabled' => true,
+        ]);
+        Sanctum::actingAs($actor = User::factory()->create(['role' => 'billing', 'is_active' => true]));
+        $document = $this->issueReceipt($this->eligibleReceipt(), $actor);
+
+        $this->getJson('/api/v1/billing/receipt-summaries/eligible')
+            ->assertOk()->assertJsonPath('meta.local_only', true)
+            ->assertJsonPath('meta.external_transport_enabled', false)
+            ->assertJsonPath('meta.communication_mode', 'local_simulation')
+            ->assertJsonPath('meta.preparation_available', true);
+        $response = $this->postJson('/api/v1/billing/receipt-summaries', [
+            'documents' => [['id' => $document->id, 'version' => $document->version]],
+        ])->assertAccepted()->assertJsonPath('data.communication_mode', 'local_simulation');
+        $summary = ElectronicReceiptSummary::query()->findOrFail($response->json('data.id'));
+        $attempt = $summary->attempts()->firstOrFail();
+        $this->assertNull($summary->external_ticket);
+        $this->assertSame('local_simulation', data_get($summary->snapshot, 'communication_mode'));
+
+        app(ProcessElectronicReceiptSummary::class, ['summaryId' => $summary->id, 'attemptId' => $attempt->id])
+            ->handle(app(SunatUblReceiptSummaryBuilder::class), app(SunatXmlSignatureService::class), app(SunatSchemaBundle::class));
+        $summary->refresh();
+        $this->assertSame('simulated_processing_pending', $summary->status);
+        $this->assertStringStartsWith('LOCAL-SIM-', (string) $summary->local_simulation_id);
+        $this->assertNull($summary->external_ticket);
+        $this->postJson("/api/v1/billing/receipt-summaries/{$summary->id}/query", [])->assertOk()
+            ->assertJsonPath('data.communication_mode', 'local_simulation');
+
+        $betaDocument = $this->issueReceipt($this->eligibleReceipt(), $actor);
+        $betaResponse = $this->postJson('/api/v1/billing/receipt-summaries', [
+            'documents' => [['id' => $betaDocument->id, 'version' => $betaDocument->version]],
+        ])->assertAccepted();
+        $betaSummary = ElectronicReceiptSummary::query()->findOrFail($betaResponse->json('data.id'));
+        $betaAttempt = $betaSummary->attempts()->firstOrFail();
+        $this->setSummaryBetaMode($betaSummary, $betaAttempt, 'beta_processing_pending', 'beta_processing_pending', '202612090000001');
+        $this->assertTrue((bool) config('electronic_invoicing.local_only'));
+        $this->assertNull($betaSummary->fresh()->local_simulation_id);
+        $this->assertSame('202612090000001', $betaSummary->fresh()->external_ticket);
+        $this->assertTrue(app(ElectronicInvoicingMode::class)->blocksExternalTransport());
+        Queue::fake();
+        $this->assertSame(0, (new ElectronicReceiptSummaryOutboxPublisher)->publishPending($betaSummary->id));
+        Queue::assertNothingPushed();
+        try {
+            app(ElectronicReceiptSummaryCommunicationService::class)->query((int) $betaSummary->id, $actor);
+            $this->fail('A persisted Beta ticket must not be queried in local-only mode.');
+        } catch (HttpException $exception) {
+            $this->assertSame(409, $exception->getStatusCode());
+        }
+        $this->assertSame(0, (int) $betaAttempt->fresh()->query_count);
+
+        $this->setSummaryBetaMode($betaSummary, $betaAttempt->fresh(), 'queued', 'queued');
+        app(ProcessElectronicReceiptSummary::class, ['summaryId' => $betaSummary->id, 'attemptId' => $betaAttempt->id])
+            ->handle(app(SunatUblReceiptSummaryBuilder::class), app(SunatXmlSignatureService::class), app(SunatSchemaBundle::class));
+        $this->assertSame('beta_not_sent', $betaSummary->fresh()->status);
+        $this->assertNull($betaSummary->fresh()->external_ticket);
+        $this->assertSame(0, (int) $betaAttempt->fresh()->query_count);
+        Http::assertNothingSent();
+        $this->app->detectEnvironment(static fn (): string => 'testing');
     }
 
     public function test_beta_preflight_failure_is_not_reported_as_transmitted_and_keeps_numbered_evidence(): void

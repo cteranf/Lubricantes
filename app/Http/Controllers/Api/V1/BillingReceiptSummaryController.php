@@ -8,6 +8,7 @@ use App\Models\ElectronicDocument;
 use App\Models\ElectronicInvoiceSetting;
 use App\Models\ElectronicReceiptSummary;
 use App\Services\ElectronicInvoiceEligibility;
+use App\Services\ElectronicInvoicingMode;
 use App\Services\ElectronicReceiptSummaryCommunicationService;
 use App\Services\ElectronicReceiptSummaryService;
 use App\Services\SunatSchemaBundle;
@@ -17,13 +18,13 @@ use Illuminate\Support\Facades\Storage;
 
 class BillingReceiptSummaryController extends Controller
 {
-    public function __construct(private ElectronicReceiptSummaryService $summaries, private ElectronicReceiptSummaryCommunicationService $communication) {}
+    public function __construct(private ElectronicReceiptSummaryService $summaries, private ElectronicReceiptSummaryCommunicationService $communication, private ElectronicInvoicingMode $mode) {}
 
     public function eligible(ElectronicInvoiceEligibility $eligibility)
     {
         $settings = ElectronicInvoiceSetting::query()->where('singleton_key', 'primary')->first();
         $setupBlockers = [];
-        if (! app()->environment('testing', 'local')) {
+        if (! $this->mode->allowsLocalSimulation()) {
             $setupBlockers[] = 'local_qa_only';
         }
         if (! (bool) config('electronic_invoicing.enabled')) {
@@ -51,7 +52,7 @@ class BillingReceiptSummaryController extends Controller
             $setupBlockers[] = 'durable_queue_connection_mismatch';
         }
         $betaEnabled = (bool) config('electronic_invoicing.receipt_beta.enabled');
-        if ($betaEnabled) {
+        if ($betaEnabled && ! $this->mode->blocksExternalTransport()) {
             if (! app()->environment('testing', 'local')) {
                 $setupBlockers[] = 'beta_transport_qa_only';
             }
@@ -93,7 +94,9 @@ class BillingReceiptSummaryController extends Controller
             'meta' => [
                 'preparation_available' => $setupBlockers === [],
                 'blocking_reasons' => $setupBlockers,
-                'communication_mode' => $betaEnabled ? 'sunat_beta' : 'local_simulation',
+                'communication_mode' => $betaEnabled && ! $this->mode->blocksExternalTransport() ? 'sunat_beta' : 'local_simulation',
+                'local_only' => $this->mode->stagingLocalOnly(),
+                'external_transport_enabled' => ! $this->mode->blocksExternalTransport() && $betaEnabled,
             ],
         ]);
     }
@@ -131,7 +134,9 @@ class BillingReceiptSummaryController extends Controller
         $mode = data_get($summary->snapshot, 'communication_mode', 'local_simulation');
         $message = $mode === 'sunat_beta'
             ? 'Resumen confirmado para el transporte de pruebas SUNAT Beta; aún no se ha procesado.'
-            : 'Resumen preparado en modo local simulado. No se envió a SUNAT.';
+            : ($this->mode->stagingLocalOnly()
+                ? 'Resumen preparado en modo local-only de QA. No se transmitió ni se consultó SUNAT.'
+                : 'Resumen preparado en modo local simulado. No se envió a SUNAT.');
 
         return response()->json(['message' => $message, 'data' => new ElectronicReceiptSummaryResource($summary)], 202);
     }

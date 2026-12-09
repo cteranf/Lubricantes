@@ -30,6 +30,7 @@ class SunatBetaElectronicReceiptSummaryTransport implements ElectronicReceiptSum
 
     public function sendSummary(ElectronicReceiptSummary $summary, string $zipBytes, ?callable $onTransmissionStart = null): array
     {
+        abort_if(app(ElectronicInvoicingMode::class)->blocksExternalTransport(), 409, 'El modo local-only bloquea el transporte fiscal externo.');
         $settings = $this->assertEnabled($summary);
         $payload = $this->validateStoredPackage($summary, $zipBytes, $settings);
         $response = $this->request($settings, 'sendSummary', [
@@ -63,6 +64,7 @@ class SunatBetaElectronicReceiptSummaryTransport implements ElectronicReceiptSum
 
     public function query(string $identifier, int $queryNumber): array
     {
+        abort_if(app(ElectronicInvoicingMode::class)->blocksExternalTransport(), 409, 'El modo local-only bloquea consultas fiscales externas.');
         abort_if(str_starts_with($identifier, 'LOCAL-SIM-'), 409, 'Un identificador LOCAL-SIM nunca se envía a SUNAT.');
         abort_unless($queryNumber > 0 && preg_match('/\A[0-9A-Za-z._-]{1,120}\z/D', $identifier) === 1, 409, 'No hay un ticket externo válido para consultar.');
         $attempt = ElectronicReceiptSummaryAttempt::query()->with('summary')->where('external_ticket', $identifier)->first();

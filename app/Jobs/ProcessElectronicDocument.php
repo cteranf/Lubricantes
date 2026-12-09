@@ -6,6 +6,7 @@ use App\Contracts\ElectronicInvoiceGateway;
 use App\Models\ElectronicDocument;
 use App\Models\ElectronicDocumentAttempt;
 use App\Models\ElectronicDocumentEvent;
+use App\Services\ElectronicInvoicingMode;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -29,6 +30,24 @@ class ProcessElectronicDocument implements ShouldQueue
             $attempt = ElectronicDocumentAttempt::query()->whereKey($this->attemptId)->lockForUpdate()->first();
             if (! $document || ! $attempt || (int) $attempt->electronic_document_id !== (int) $document->id
                 || $document->status !== 'queued' || $attempt->status !== 'queued') {
+                return false;
+            }
+            if (app(ElectronicInvoicingMode::class)->blocksExternalTransport()) {
+                $document->status = 'transmission_blocked';
+                $document->result_code = 'LOCAL_ONLY_EXTERNAL_TRANSPORT_BLOCKED';
+                $document->result_message = 'El modo local-only bloqueó un trabajo fiscal previamente encolado antes de invocar el gateway.';
+                $document->save();
+                $attempt->status = 'failed';
+                $attempt->response_code = 'external_transport_blocked_local_only';
+                $attempt->safe_observations = 'Trabajo detenido antes de cualquier comunicación externa.';
+                $attempt->completed_at = now();
+                $attempt->save();
+                ElectronicDocumentEvent::query()->create([
+                    'electronic_document_id' => $document->id, 'actor_id' => null, 'event_type' => 'local_only_transport_blocked',
+                    'version_from' => $document->version, 'version_to' => $document->version,
+                    'changed_fields' => ['status', 'result_code'], 'created_at' => now(),
+                ]);
+
                 return false;
             }
             if (collect(data_get($document->lines_snapshot, 'items', []))->contains(fn (array $line): bool => ($line['line_type'] ?? 'product') === 'service')) {

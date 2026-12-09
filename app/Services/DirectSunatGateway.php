@@ -33,6 +33,7 @@ class DirectSunatGateway implements ElectronicInvoiceGateway
 
     public function send(ElectronicDocument $document, ElectronicDocumentAttempt $attempt): array
     {
+        abort_if(app(ElectronicInvoicingMode::class)->blocksExternalTransport(), 409, 'El modo local-only bloquea el transporte fiscal externo.');
         if (collect(data_get($document->lines_snapshot, 'items', []))->contains(fn (array $line): bool => ($line['line_type'] ?? 'product') === 'service')) {
             throw new \DomainException('Los documentos con líneas de servicio no pueden usar el transporte SUNAT en esta etapa.');
         }
@@ -194,6 +195,7 @@ class DirectSunatGateway implements ElectronicInvoiceGateway
 
     public function query(ElectronicDocumentAttempt $attempt): array
     {
+        abort_if(app(ElectronicInvoicingMode::class)->blocksExternalTransport(), 409, 'El modo local-only bloquea consultas fiscales externas.');
         $document = ElectronicDocument::query()->findOrFail($attempt->electronic_document_id);
         if ($attempt->environment !== 'testing' || $attempt->connection_type !== 'direct_sunat'
             || $document->environment !== 'testing' || $document->connection_type !== 'direct_sunat') {

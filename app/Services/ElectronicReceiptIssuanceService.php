@@ -22,12 +22,13 @@ class ElectronicReceiptIssuanceService
         private SunatXmlSignatureService $signer,
         private SunatSchemaBundle $schemas,
         private ElectronicServiceUblLocalEligibility $serviceEligibility,
+        private ElectronicInvoicingMode $mode,
     ) {}
 
     public function issue(ElectronicDocument $candidate, User $actor, int $expectedVersion): ElectronicDocument
     {
         abort_unless((bool) config('electronic_invoicing.enabled'), 409, 'La facturación electrónica no está habilitada comercialmente.');
-        abort_unless(app()->environment('testing', 'local'), 409, 'La generación de boletas de prueba está deshabilitada fuera de QA local.');
+        abort_unless($this->mode->allowsLocalGeneration(), 409, 'La generación local de boletas solo está habilitada en QA local o staging local-only.');
         abort_unless($candidate->document_type === 'boleta', 409, 'Esta operación solo genera boletas.');
 
         return $this->generate($candidate, $actor, $expectedVersion, false);
@@ -36,7 +37,7 @@ class ElectronicReceiptIssuanceService
     public function generateServicesLocally(ElectronicDocument $candidate, User $actor, int $expectedVersion): ElectronicDocument
     {
         abort_unless((bool) config('electronic_invoicing.enabled'), 409, 'La facturación electrónica no está habilitada comercialmente.');
-        abort_unless(app()->environment('testing', 'local'), 409, 'La generación local está deshabilitada fuera de QA local.');
+        abort_unless($this->mode->allowsLocalGeneration(), 409, 'La generación local solo está habilitada en QA local o staging local-only.');
         abort_unless(in_array($candidate->document_type, ['factura', 'boleta'], true), 409, 'Solo se generan factura o boleta nacional en este recorrido.');
         abort_unless(collect(data_get($candidate->lines_snapshot, 'items', []))->contains(fn (array $line): bool => ($line['line_type'] ?? 'product') === 'service'), 409, 'Esta acción requiere al menos una línea de servicio.');
 

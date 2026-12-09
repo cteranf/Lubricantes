@@ -17,7 +17,7 @@ use Illuminate\Support\Facades\Storage;
 /** Persists QA simulation responses idempotently; real summary transport remains unavailable. */
 class ElectronicReceiptSummaryCommunicationService
 {
-    public function __construct(private ElectronicReceiptSummaryTransport $transport, private SunatReceiptSummaryCdrProcessor $cdrProcessor) {}
+    public function __construct(private ElectronicReceiptSummaryTransport $transport, private SunatReceiptSummaryCdrProcessor $cdrProcessor, private ElectronicInvoicingMode $mode) {}
 
     /** @param array<string, mixed> $result */
     public function persistSubmission(int $summaryId, int $attemptId, array $result): void
@@ -82,7 +82,7 @@ class ElectronicReceiptSummaryCommunicationService
     public function query(int $summaryId, User $actor): ElectronicReceiptSummary
     {
         abort_unless((bool) config('electronic_invoicing.enabled'), 409, 'El módulo está deshabilitado; no se permiten consultas que cambien el estado.');
-        abort_unless(app()->environment('testing', 'local'), 409, 'La consulta simulada está deshabilitada fuera de QA local.');
+        abort_unless($this->mode->allowsLocalSimulation(), 409, 'La consulta local está deshabilitada fuera de QA local.');
 
         $query = DB::transaction(function () use ($summaryId, $actor): ?array {
             [$summary, $attempt] = $this->lockSummaryContext($summaryId);
@@ -95,6 +95,7 @@ class ElectronicReceiptSummaryCommunicationService
                 $mode = 'local_simulation';
                 $identifier = (string) $summary->local_simulation_id;
             } elseif (filled($summary->external_ticket)) {
+                abort_if($this->mode->blocksExternalTransport(), 409, 'El modo local-only bloquea consultas de tickets externos; no se contactó SUNAT.');
                 abort_unless((bool) config('electronic_invoicing.receipt_beta.enabled'), 409, 'La consulta SUNAT Beta está deshabilitada; el ticket se conserva.');
                 abort_unless($summary->environment === 'testing', 409, 'Solo se consultan tickets Beta de resúmenes de prueba.');
                 $mode = 'sunat_beta';

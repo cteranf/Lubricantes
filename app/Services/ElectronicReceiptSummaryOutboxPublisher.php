@@ -13,6 +13,7 @@ class ElectronicReceiptSummaryOutboxPublisher
 {
     public function publishPending(?int $summaryId = null, int $limit = 100): int
     {
+        $localOnly = app(ElectronicInvoicingMode::class)->blocksExternalTransport();
         $defaultConnection = (string) config('database.default');
         $queueDatabase = config('queue.connections.database.connection') ?: $defaultConnection;
         if ($queueDatabase !== $defaultConnection) {
@@ -21,10 +22,11 @@ class ElectronicReceiptSummaryOutboxPublisher
         $connection = DB::connection($defaultConnection);
         $ids = ElectronicReceiptSummaryOutbox::query()->whereNull('published_at')
             ->when($summaryId !== null, fn ($query) => $query->whereHas('attempt', fn ($attempt) => $attempt->where('electronic_receipt_summary_id', $summaryId)))
+            ->when($localOnly, fn ($query) => $query->whereHas('attempt.summary', fn ($summary) => $summary->where('snapshot->communication_mode', '!=', 'sunat_beta')))
             ->orderBy('id')->limit(max(1, min($limit, 500)))->pluck('id');
         $published = 0;
         foreach ($ids as $id) {
-            $published += $connection->transaction(function () use ($id): int {
+            $published += $connection->transaction(function () use ($id, $localOnly): int {
                 $outboxCandidate = ElectronicReceiptSummaryOutbox::query()->find($id);
                 if (! $outboxCandidate) {
                     return 0;
@@ -38,6 +40,9 @@ class ElectronicReceiptSummaryOutboxPublisher
                 $attempt = ElectronicReceiptSummaryAttempt::query()->whereKey($attemptCandidate->id)->lockForUpdate()->first();
                 $outbox = ElectronicReceiptSummaryOutbox::query()->whereKey($id)->lockForUpdate()->first();
                 if (! $summary || ! $attempt || ! $outbox || $outbox->published_at) {
+                    return 0;
+                }
+                if ($localOnly && data_get($summary->snapshot, 'communication_mode', 'local_simulation') === 'sunat_beta') {
                     return 0;
                 }
                 if ($summary->status !== 'queued' || $attempt->status !== 'queued') {

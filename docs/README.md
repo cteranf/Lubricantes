@@ -16,6 +16,7 @@ La documentación de LubriStore reúne descripción funcional, contratos técnic
 - [Fase 3: facturas y transporte Beta](FACTURACION_ELECTRONICA_FASE_3.md)
 - [Fase 4: boletas y resúmenes locales](FACTURACION_ELECTRONICA_FASE_4_BOLETAS.md)
 - [Fase 5: transporte Beta de resúmenes](FACTURACION_ELECTRONICA_FASE_5_RESUMENES_BETA.md)
+- [Generación local-only en QA staging](FACTURACION_ELECTRONICA_QA_LOCAL_ONLY.md): variable, bloqueos de transporte externo y actualización de una QA con edición manual del validador PKCS#12.
 - [Auditoría Composer de Fase 3 (JSON)](FACTURACION_ELECTRONICA_FASE_3_COMPOSER_AUDIT.json)
 
 Los informes documentan capacidades y pruebas, no autorizan producción ni demuestran que SUNAT haya aceptado un documento. `LOCAL-SIM`, respuestas interceptadas y llamadas externas son categorías diferentes.

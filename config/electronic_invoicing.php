@@ -3,6 +3,8 @@
 return [
     // Commercial entitlement is deployment-controlled and cannot be edited in the profile API.
     'enabled' => (bool) env('ELECTRONIC_INVOICING_ENABLED', false),
+    // Allows existing local generation paths on staging only; independently blocks external transports.
+    'local_only' => (bool) env('ELECTRONIC_INVOICING_LOCAL_ONLY', false),
     'sunat' => [
         // Fixed official beta endpoint; never accept a URL from an API request.
         'testing_endpoint' => 'https://e-beta.sunat.gob.pe/ol-ti-itcpfegem-beta/billService',

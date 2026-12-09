@@ -52,6 +52,8 @@ class ElectronicInvoicingFrontendTest extends TestCase
         $this->assertStringContainsString('Ticket externo SUNAT', $inbox);
         $this->assertStringContainsString('Consultar estado simulado', $inbox);
         $this->assertStringContainsString('No hay CDR auténtica', $inbox);
+        $this->assertStringContainsString('if (receiptLocalOnly.value && summary.communication_mode === \'sunat_beta\') return false;', $inbox);
+        $this->assertStringContainsString('QA local-only: se permite generar y validar localmente', $inbox);
         $this->assertStringContainsString('!emissionReadiness?.ready', $inbox);
         $this->assertStringContainsString('/readiness`', $inbox);
         $this->assertStringContainsString('emissionReadiness.value = document?.readiness ?? null', $inbox);

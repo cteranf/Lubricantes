@@ -13,6 +13,7 @@ use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\User;
 use App\Services\DirectSunatGateway;
+use App\Services\ElectronicDocumentJobOutboxPublisher;
 use App\Services\ElectronicDocumentSpotAssessmentService;
 use App\Services\ElectronicReceiptIssuanceService;
 use App\Services\ElectronicReceiptSummaryService;
@@ -42,6 +43,7 @@ class ElectronicServiceUblLocalGenerationTest extends TestCase
         Http::preventStrayRequests();
         config([
             'electronic_invoicing.enabled' => true,
+            'electronic_invoicing.local_only' => false,
             'electronic_invoicing.sunat.xsd_directory' => resource_path('sunat/xsd'),
             'electronic_invoicing.sunat.invoice_xsd' => resource_path('sunat/xsd/Archivos XSD/2.1/maindoc/UBL-Invoice-2.1.xsd'),
             'electronic_invoicing.sunat.summary_xsd' => resource_path('sunat/xsd/Archivos XSD/2.0/maindoc/UBLPE-SummaryDocuments-1.0.xsd'),
@@ -76,7 +78,8 @@ class ElectronicServiceUblLocalGenerationTest extends TestCase
                     ->assertJsonPath('data.ready', false)
                     ->assertJsonPath('data.blocking_reasons.0', 'service_line_not_supported');
 
-                $response = $this->postJson("/api/v1/billing/electronic-documents/{$document->id}/generate-local-services", ['version' => 1])
+                $response = $this->postJson("/api/v1/billing/electronic-documents/{$document->id}/generate-local-services", ['version' => 1]);
+                $response
                     ->assertAccepted()
                     ->assertJsonPath('data.status', 'locally_generated')
                     ->assertJsonPath('data.series', $type === 'factura' ? 'F001' : 'B001')
@@ -137,6 +140,96 @@ class ElectronicServiceUblLocalGenerationTest extends TestCase
         $this->assertSame('local_simulation', ElectronicInvoiceSetting::query()->where('singleton_key', 'primary')->value('connection_type'));
         $this->assertSame(0, $generated->attempts()->count());
         $this->assertDatabaseCount('electronic_document_outbox', 0);
+    }
+
+    public function test_staging_local_only_allows_existing_local_service_generation_but_not_production(): void
+    {
+        $this->app->detectEnvironment(static fn (): string => 'staging');
+        config(['electronic_invoicing.local_only' => true]);
+        $actor = User::factory()->create(['role' => 'billing', 'is_active' => true]);
+        Sanctum::actingAs(User::factory()->create(['role' => 'admin', 'is_active' => true]));
+        $this->getJson('/api/v1/admin/electronic-invoicing/settings')->assertOk()
+            ->assertJsonPath('data.local_only', true)
+            ->assertJsonPath('data.external_transport_enabled', false)
+            ->assertJsonPath('data.connection_available', false);
+        Sanctum::actingAs($actor);
+        $document = $this->eligibleDocument('factura');
+        $this->recordGlobalAssessment($document, $actor, 'not_subject');
+
+        $this->getJson("/api/v1/billing/electronic-documents/{$document->id}/readiness")
+            ->assertOk()->assertJsonPath('data.local_only', true)
+            ->assertJsonPath('data.external_transport_enabled', false)
+            ->assertJsonPath('data.local_service_generation.ready', true);
+        $this->postJson("/api/v1/billing/electronic-documents/{$document->id}/generate-local-services", ['version' => 1])
+            ->assertAccepted()->assertJsonPath('data.status', 'locally_generated')
+            ->assertJsonPath('data.readiness.local_only', true)
+            ->assertJsonPath('data.readiness.external_transport_enabled', false);
+        $this->assertSame(0, ElectronicDocumentAttempt::query()->count());
+        $this->assertDatabaseCount('electronic_document_outbox', 0);
+
+        $externalCandidate = $this->eligibleDocument('factura');
+        $this->recordGlobalAssessment($externalCandidate, $actor, 'not_subject');
+        $invoiceSeriesNext = DB::table('electronic_document_series')->where('document_type', 'factura')->value('next_number');
+        $this->postJson("/api/v1/billing/electronic-documents/{$externalCandidate->id}/issue", ['version' => 1])
+            ->assertStatus(409)->assertSee('modo local-only');
+        $this->assertSame('draft', $externalCandidate->fresh()->status);
+        $this->assertNull($externalCandidate->fresh()->series);
+        $this->assertNull($externalCandidate->fresh()->document_number);
+        $this->assertSame($invoiceSeriesNext, DB::table('electronic_document_series')->where('document_type', 'factura')->value('next_number'));
+        $this->assertSame(0, ElectronicDocumentAttempt::query()->count());
+        $this->assertDatabaseCount('electronic_document_outbox', 0);
+        try {
+            app(DirectSunatGateway::class)->send($externalCandidate, new ElectronicDocumentAttempt);
+            $this->fail('Direct invoice transport must be blocked in staging local-only.');
+        } catch (HttpException $exception) {
+            $this->assertSame(409, $exception->getStatusCode());
+        }
+        try {
+            app(DirectSunatGateway::class)->query(new ElectronicDocumentAttempt);
+            $this->fail('Direct invoice status queries must be blocked in staging local-only.');
+        } catch (HttpException $exception) {
+            $this->assertSame(409, $exception->getStatusCode());
+        }
+        Http::assertNothingSent();
+
+        $productionDocument = $this->eligibleDocument('factura');
+        $this->recordGlobalAssessment($productionDocument, $actor, 'not_subject');
+        $seriesNumberBefore = DB::table('electronic_document_series')->where('document_type', 'factura')->value('next_number');
+        $this->app->detectEnvironment(static fn (): string => 'production');
+        $this->postJson("/api/v1/billing/electronic-documents/{$productionDocument->id}/generate-local-services", ['version' => 1])
+            ->assertStatus(409);
+        $this->assertSame('draft', $productionDocument->fresh()->status);
+        $this->assertNull($productionDocument->fresh()->series);
+        $this->assertNull($productionDocument->fresh()->document_number);
+        $this->assertSame($seriesNumberBefore, DB::table('electronic_document_series')->where('document_type', 'factura')->value('next_number'));
+        $this->app->detectEnvironment(static fn (): string => 'testing');
+    }
+
+    public function test_local_only_stops_previously_queued_invoice_jobs_and_outbox_publication(): void
+    {
+        Http::preventStrayRequests();
+        $this->app->detectEnvironment(static fn (): string => 'staging');
+        config(['electronic_invoicing.local_only' => true]);
+        $actor = User::factory()->create(['role' => 'billing', 'is_active' => true]);
+        $document = $this->eligibleDocument('factura', false);
+        $document->forceFill(['status' => 'queued'])->save();
+        $attempt = ElectronicDocumentAttempt::query()->create([
+            'electronic_document_id' => $document->id, 'initiated_by' => $actor->id, 'attempt_number' => 1,
+            'connection_type' => 'direct_sunat', 'environment' => 'testing', 'idempotency_key' => (string) Str::uuid(),
+            'payload_hash' => str_repeat('b', 64), 'request_snapshot' => [], 'status' => 'queued', 'started_at' => now(),
+        ]);
+        DB::table('electronic_document_outbox')->insert(['electronic_document_attempt_id' => $attempt->id]);
+        $gateway = \Mockery::mock(ElectronicInvoiceGateway::class);
+        $gateway->shouldNotReceive('send');
+
+        $this->assertSame(0, app(ElectronicDocumentJobOutboxPublisher::class)->publishPending());
+        (new ProcessElectronicDocument($document->id, $attempt->id))->handle($gateway);
+
+        $this->assertSame('transmission_blocked', $document->fresh()->status);
+        $this->assertSame('failed', $attempt->fresh()->status);
+        $this->assertSame('LOCAL_ONLY_EXTERNAL_TRANSPORT_BLOCKED', $document->fresh()->result_code);
+        $this->assertDatabaseHas('electronic_document_outbox', ['electronic_document_attempt_id' => $attempt->id, 'published_at' => null]);
+        Http::assertNothingSent();
     }
 
     public function test_global_spot_is_required_current_and_not_subject_before_numbering(): void

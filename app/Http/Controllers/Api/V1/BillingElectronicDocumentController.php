@@ -10,6 +10,7 @@ use App\Services\ElectronicDocumentEmissionService;
 use App\Services\ElectronicDocumentPdfRenderer;
 use App\Services\ElectronicDocumentService;
 use App\Services\ElectronicDocumentSpotAssessmentService;
+use App\Services\ElectronicInvoicingMode;
 use App\Services\ElectronicReceiptIssuanceService;
 use App\Services\ElectronicServiceUblLocalEligibility;
 use App\Services\ServiceSpotAssessmentService;
@@ -18,7 +19,7 @@ use Illuminate\Support\Facades\Storage;
 
 class BillingElectronicDocumentController extends Controller
 {
-    public function __construct(private ElectronicDocumentService $documents, private ElectronicDocumentEmissionService $emissions, private ElectronicReceiptIssuanceService $receipts, private ElectronicDocumentPdfRenderer $pdf, private ServiceSpotAssessmentService $spotAssessments, private ElectronicDocumentSpotAssessmentService $documentSpotAssessments, private ElectronicServiceUblLocalEligibility $serviceLocalEligibility) {}
+    public function __construct(private ElectronicDocumentService $documents, private ElectronicDocumentEmissionService $emissions, private ElectronicReceiptIssuanceService $receipts, private ElectronicDocumentPdfRenderer $pdf, private ServiceSpotAssessmentService $spotAssessments, private ElectronicDocumentSpotAssessmentService $documentSpotAssessments, private ElectronicServiceUblLocalEligibility $serviceLocalEligibility, private ElectronicInvoicingMode $mode) {}
 
     public function prepare(Request $request, int $order)
     {
@@ -31,7 +32,11 @@ class BillingElectronicDocumentController extends Controller
 
     public function status()
     {
-        return response()->json(['data' => ['commercial_enabled' => $this->documents->enabled()]]);
+        return response()->json(['data' => [
+            'commercial_enabled' => $this->documents->enabled(),
+            'local_only' => $this->mode->stagingLocalOnly(),
+            'external_transport_enabled' => ! $this->mode->blocksExternalTransport(),
+        ]]);
     }
 
     public function show(int $id)
@@ -244,6 +249,8 @@ class BillingElectronicDocumentController extends Controller
             'version' => (int) $document->version,
             ...$this->emissions->readiness($document),
             'local_service_generation' => $serviceLocal,
+            'local_only' => $this->mode->stagingLocalOnly(),
+            'external_transport_enabled' => ! $this->mode->blocksExternalTransport(),
         ];
     }
 }

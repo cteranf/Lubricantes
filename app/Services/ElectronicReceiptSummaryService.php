@@ -22,13 +22,13 @@ use Illuminate\Support\Str;
 /** Freezes one day's selected boletas into an immutable, locally simulated summary. */
 class ElectronicReceiptSummaryService
 {
-    public function __construct(private ElectronicInvoiceEligibility $eligibility, private SunatSchemaBundle $schemas) {}
+    public function __construct(private ElectronicInvoiceEligibility $eligibility, private SunatSchemaBundle $schemas, private ElectronicInvoicingMode $mode) {}
 
     /** @param array<int, array{id:int,version:int}> $selection */
     public function confirm(array $selection, User $actor): ElectronicReceiptSummary
     {
         abort_unless((bool) config('electronic_invoicing.enabled'), 409, 'La facturación electrónica no está habilitada comercialmente.');
-        abort_unless(app()->environment('testing', 'local'), 409, 'La comunicación de boletas permanece bloqueada fuera de QA local.');
+        abort_unless($this->mode->allowsLocalSimulation(), 409, 'La preparación del resumen local solo está habilitada en QA local o staging local-only.');
         abort_if($selection === [] || count($selection) > 500, 422, 'Selecciona entre 1 y 500 boletas para el resumen diario.');
         $ids = array_map(static fn (array $row): int => (int) $row['id'], $selection);
         abort_if(count(array_unique($ids)) !== count($ids), 422, 'La selección contiene boletas duplicadas.');
@@ -119,13 +119,13 @@ class ElectronicReceiptSummaryService
             $batch = ElectronicReceiptSummary::query()->create([
                 'issuer_tax_id' => $issuer, 'environment' => 'testing', 'issue_date' => $date, 'sequence' => $sequence,
                 'document_id' => $documentId, 'status' => 'queued', 'document_count' => count($frozen),
-                'snapshot' => ['documents' => $frozen, 'communication_mode' => config('electronic_invoicing.receipt_beta.enabled') ? 'sunat_beta' : 'local_simulation', 'source' => 'locked_electronic_document_snapshots'],
+                'snapshot' => ['documents' => $frozen, 'communication_mode' => config('electronic_invoicing.receipt_beta.enabled') && ! $this->mode->blocksExternalTransport() ? 'sunat_beta' : 'local_simulation', 'source' => 'locked_electronic_document_snapshots'],
                 'confirmed_by' => $actor->id, 'confirmed_at' => $now,
             ]);
             ElectronicReceiptSummaryEvent::query()->create([
                 'electronic_receipt_summary_id' => $batch->id, 'actor_id' => $actor->id,
-                'event_type' => config('electronic_invoicing.receipt_beta.enabled') ? 'confirmed_for_sunat_beta' : 'confirmed_for_local_simulation',
-                'details' => ['document_count' => count($frozen), 'environment' => 'testing', 'mode' => config('electronic_invoicing.receipt_beta.enabled') ? 'sunat_beta' : 'local_simulation'], 'created_at' => $now,
+                'event_type' => config('electronic_invoicing.receipt_beta.enabled') && ! $this->mode->blocksExternalTransport() ? 'confirmed_for_sunat_beta' : 'confirmed_for_local_simulation',
+                'details' => ['document_count' => count($frozen), 'environment' => 'testing', 'mode' => config('electronic_invoicing.receipt_beta.enabled') && ! $this->mode->blocksExternalTransport() ? 'sunat_beta' : 'local_simulation'], 'created_at' => $now,
             ]);
             foreach ($documents->values() as $index => $document) {
                 ElectronicReceiptSummaryItem::query()->create([
@@ -144,7 +144,7 @@ class ElectronicReceiptSummaryService
                 'electronic_receipt_summary_id' => $batch->id, 'attempt_number' => 1,
                 'idempotency_key' => (string) Str::uuid(),
                 'payload_hash' => hash('sha256', json_encode($frozen, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)),
-                'request_snapshot' => ['document_id' => $documentId, 'document_count' => count($frozen), 'mode' => 'local_simulation'],
+                'request_snapshot' => ['document_id' => $documentId, 'document_count' => count($frozen), 'mode' => $this->mode->blocksExternalTransport() ? 'local_simulation' : (config('electronic_invoicing.receipt_beta.enabled') ? 'sunat_beta' : 'local_simulation')],
                 'status' => 'queued', 'started_at' => $now,
             ]);
             ElectronicReceiptSummaryOutbox::query()->create(['electronic_receipt_summary_attempt_id' => $attempt->id]);

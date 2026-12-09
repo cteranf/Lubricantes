@@ -10,6 +10,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
+use Laravel\Sanctum\Sanctum;
 use Tests\Support\SyntheticCertificate;
 use Tests\TestCase;
 
@@ -84,6 +85,53 @@ class ElectronicInvoiceCredentialServiceTest extends TestCase
         } finally {
             if (is_file($path)) {
                 unlink($path);
+            }
+        }
+    }
+
+    public function test_pkcs12_extension_accepts_octet_stream_but_cryptographic_validation_rejects_fake_files(): void
+    {
+        Storage::fake('local');
+        $actor = User::factory()->create(['role' => 'admin', 'is_active' => true]);
+        Sanctum::actingAs($actor);
+        BusinessProfile::create([
+            'singleton_key' => 'primary', 'commercial_name' => 'QA', 'legal_name' => 'QA SAC',
+            'tax_id_type' => 'RUC', 'tax_id_number' => '20123456789', 'country_code' => 'PE',
+            'fiscal_address' => 'Dirección de prueba',
+        ]);
+        $pkcs12 = $this->pkcs12('20123456789');
+        $validPath = tempnam(sys_get_temp_dir(), 'sunat-cert-octet-');
+        $fakePath = tempnam(sys_get_temp_dir(), 'sunat-cert-fake-');
+        $this->assertNotFalse($validPath);
+        $this->assertNotFalse($fakePath);
+
+        try {
+            file_put_contents($validPath, $pkcs12);
+            file_put_contents($fakePath, 'not-a-pkcs12-container');
+            $validUpload = new UploadedFile($validPath, 'synthetic.p12', 'application/octet-stream', null, true);
+            $this->assertSame('application/octet-stream', $validUpload->getMimeType());
+            $this->assertSame('application/octet-stream', $validUpload->getClientMimeType());
+            $this->withHeader('Accept', 'application/json')->put('/api/v1/admin/electronic-invoicing/settings', [
+                'connection_type' => 'direct_sunat', 'environment' => 'testing', 'version' => 1,
+                'certificate_password' => 'synthetic-cert-secret', 'remove_certificate' => false,
+                'certificate' => $validUpload,
+            ])->assertOk()->assertJsonPath('data.certificate_present', true);
+            $setting = ElectronicInvoiceSetting::query()->firstOrFail();
+            Storage::disk('local')->assertExists($setting->certificate_path);
+
+            $fakeUpload = new UploadedFile($fakePath, 'fake.pfx', 'application/octet-stream', null, true);
+            $this->put('/api/v1/admin/electronic-invoicing/settings', [
+                'connection_type' => 'direct_sunat', 'environment' => 'testing', 'version' => (int) $setting->version,
+                'certificate_password' => 'synthetic-cert-secret', 'remove_certificate' => false,
+                'certificate' => $fakeUpload,
+            ])->assertStatus(422)->assertJsonValidationErrors('certificate');
+            $this->assertSame($setting->certificate_path, $setting->fresh()->certificate_path);
+            $this->assertCount(1, Storage::disk('local')->allFiles('electronic-invoices/private'));
+        } finally {
+            foreach ([$validPath, $fakePath] as $path) {
+                if (is_file($path)) {
+                    unlink($path);
+                }
             }
         }
     }

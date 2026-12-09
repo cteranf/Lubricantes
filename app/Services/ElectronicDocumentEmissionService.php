@@ -19,11 +19,12 @@ use Illuminate\Support\Str;
 
 class ElectronicDocumentEmissionService
 {
-    public function __construct(private ElectronicInvoiceEligibility $eligibility, private ElectronicDocumentSeriesAllocator $seriesAllocator, private SunatSchemaBundle $schemas) {}
+    public function __construct(private ElectronicInvoiceEligibility $eligibility, private ElectronicDocumentSeriesAllocator $seriesAllocator, private SunatSchemaBundle $schemas, private ElectronicInvoicingMode $mode) {}
 
     public function confirm(ElectronicDocument $candidate, User $actor, int $expectedVersion): ElectronicDocument
     {
         abort_unless((bool) config('electronic_invoicing.enabled'), 409, 'La facturación electrónica no está habilitada comercialmente.');
+        abort_if($this->mode->blocksExternalTransport(), 409, 'El modo local-only está activo; no se crean intentos ni envíos fiscales externos.');
         abort_if($candidate->document_type === 'boleta', 409, 'Las boletas se generan localmente y se comunican únicamente mediante resumen diario.');
         abort_if(collect(data_get($candidate->lines_snapshot, 'items', []))->contains(fn (array $line): bool => ($line['line_type'] ?? 'product') === 'service'), 409, 'Los documentos con líneas de servicio solo admiten generación local y nunca pueden encolarse ni transmitirse en esta etapa.');
 
@@ -160,12 +161,16 @@ class ElectronicDocumentEmissionService
         if (! (bool) config('electronic_invoicing.enabled')) {
             $reasons[] = 'commercial_module_disabled';
         }
+        if ($candidate->document_type === 'factura' && $this->mode->blocksExternalTransport()) {
+            $reasons[] = 'external_transport_blocked_local_only';
+        }
 
         return ['ready' => $reasons === [], 'blocking_reasons' => array_values(array_unique($reasons))];
     }
 
     public function query(ElectronicDocument $candidate, User $actor): ElectronicDocument
     {
+        abort_if($this->mode->blocksExternalTransport(), 409, 'El modo local-only bloquea consultas fiscales externas; no se contactó SUNAT.');
         abort_unless(in_array($candidate->status, ['uncertain', 'submitted'], true), 409, 'Solo se pueden consultar intentos enviados o inciertos.');
         $attempt = $candidate->attempts()->latest('id')->firstOrFail();
         $result = app(ElectronicInvoiceGateway::class)->query($attempt);

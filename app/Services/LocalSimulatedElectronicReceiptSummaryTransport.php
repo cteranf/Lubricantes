@@ -81,7 +81,7 @@ class LocalSimulatedElectronicReceiptSummaryTransport implements ElectronicRecei
 
     private function assertQaOnly(): void
     {
-        abort_unless(app()->environment('testing', 'local'), 409, 'El transporte simulado está deshabilitado fuera de QA local.');
+        abort_unless(app(ElectronicInvoicingMode::class)->allowsLocalSimulation(), 409, 'El transporte simulado está deshabilitado fuera de QA local o staging local-only.');
     }
 
     private function response(string $type, string $code, string $message, array $extra = []): array
