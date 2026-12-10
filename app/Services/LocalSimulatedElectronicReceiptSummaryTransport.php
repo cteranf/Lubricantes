@@ -13,7 +13,9 @@ class LocalSimulatedElectronicReceiptSummaryTransport implements ElectronicRecei
 
     public function sendSummary(ElectronicReceiptSummary $summary, string $zipBytes): array
     {
-        app(SyntheticTaxProfileContext::class)->assertSummaryExternalUseAllowed($summary);
+        abort_unless(data_get($summary->snapshot, 'communication_mode', 'local_simulation') === 'local_simulation', 409,
+            'El adaptador LOCAL-SIM no procesa resúmenes marcados para transporte externo.');
+        app(SyntheticTaxProfileContext::class)->assertSummaryLocalSimulationAllowed($summary);
         $this->assertQaOnly();
         abort_if($zipBytes === '', 422, 'El paquete simulado está vacío.');
         $scenario = $this->scenario();

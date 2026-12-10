@@ -43,7 +43,9 @@ class ElectronicReceiptSummaryOutboxPublisher
                 if (! $summary || ! $attempt || ! $outbox || $outbox->published_at) {
                     return 0;
                 }
-                if (app(SyntheticTaxProfileContext::class)->summaryContainsSynthetic($summary)) {
+                $syntheticProfiles = app(SyntheticTaxProfileContext::class);
+                if ($syntheticProfiles->summaryContainsSynthetic($summary)
+                    && ! $syntheticProfiles->allowsSyntheticLocalSummaryProcessing($summary)) {
                     $message = 'El snapshot synthetic_qa bloqueó la publicación del resumen; no se encoló ni se transmitió.';
                     $summary->status = 'blocked_synthetic_qa';
                     $summary->communication_status = 'not_sent';

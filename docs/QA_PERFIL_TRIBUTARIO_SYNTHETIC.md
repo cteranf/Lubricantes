@@ -43,7 +43,7 @@ Para una instalación que ya tenga versiones, usar `reason_code` y `expected_ver
 2. Consultar la venta nueva y comprobar `business_tax_profile_version_id` y `tax_profile_snapshot`: debe incluir versión, RMT, fecha/instante de operación, zona horaria, `profile_context=synthetic_qa`, etiqueta fija y `eligibility_status=pending_review`.
 3. Preparar su documento fiscal por la bandeja de Facturación. El documento nuevo debe copiar el snapshot del pedido, sin resolver el perfil actual otra vez. Generarlo solo mediante la acción local permitida, tras satisfacer pago y demás requisitos ya vigentes. No confirmar emisión externa, crear resúmenes ni consultar tickets.
 4. Comparar, antes y después, los snapshots guardados del pedido #1 y de su documento. Deben permanecer byte-equivalentes/JSON-equivalentes a la evidencia previa; no se ejecuta backfill ni se actualizan históricos.
-5. El modo sintético bloquea emisión externa, resúmenes (incluida simulación de resumen), consultas, reintentos, workers y publicación de outbox según el snapshot documental. El bloqueo permanece aunque cambien luego los switches o el perfil actual.
+5. Una boleta sintética solo puede incluirse en un resumen `LOCAL-SIM` mientras la instalación esté en `APP_ENV=staging` y `electronic_invoicing.local_only=true`. El resumen congela el contexto sintético en su snapshot y permanece en `local_simulation`; ni sus intentos ni su identificador `LOCAL-SIM` se convierten en ticket Beta. El worker y las consultas simuladas vuelven a comprobar el modo persistido y el contexto actual antes de procesar. Si el entorno o local-only cambia, no se procesa ni consulta localmente; los documentos y resúmenes sintéticos siguen bloqueados para gateways, tickets, CDR, transporte, workers/reintentos externos y resúmenes Beta, aunque los switches externos se activen después. Los resultados, identificadores y descargas simulados no son una aceptación SUNAT ni generan una CDR.
 
 Consulta de solo lectura para comparación manual; reemplazar `<ID_NUEVO>` por el ID obtenido desde la respuesta autenticada, nunca actualizar filas:
 
@@ -77,3 +77,21 @@ Ejecución local aislada del 2026-12-09:
 Se revisó documentalmente la compatibilidad prevista, no se ejecutó esta migración sobre MariaDB 12.3.4 ni sobre Hostinger. La documentación oficial vigente de MariaDB describe restricciones `CHECK` aplicadas en `ALTER TABLE` y eliminación mediante `DROP CONSTRAINT` ([CONSTRAINT](https://mariadb.com/docs/server/reference/sql-statements/data-definition/constraint), [ALTER TABLE](https://mariadb.com/docs/server/reference/sql-statements/data-definition/alter/alter-table)). MariaDB Foundation registra 12.3.4 como versión estable publicada el 2026-11-16 ([releases](https://mariadb.org/mariadb/all-releases/)). Por ello, la sintaxis usada es compatible según documentación, pero su ejecución efectiva en la versión/servicio de Hostinger queda pendiente.
 
 La base MySQL desechable anterior queda como evidencia local de QA. No se conectó a Hostinger, no se cambió `.env` y no se ejecutaron migraciones en bases normales.
+
+## Corrección de resúmenes LOCAL-SIM — 2026-12-09
+
+Una boleta con snapshot `synthetic_qa` puede incluirse en un resumen solo si el servidor resuelve `local_simulation` y la instalación está en `APP_ENV=staging` con `electronic_invoicing.local_only=true`. La selección no admite un campo `simulated` del cliente; el modo se calcula en backend a partir de configuración y queda congelado en el resumen.
+
+El snapshot conserva `synthetic_tax_profile_context=synthetic_qa` tanto en el resumen como en los snapshots documentales congelados. La bandeja marca el contexto y limita la elegibilidad a LOCAL-SIM. El resumen, su identificador `LOCAL-SIM`, intentos y resultados no se convierten a Beta ni se reutilizan como ticket externo. Procesamiento, outbox, consulta y persistencia de respuestas vuelven a validar modo y snapshots; una respuesta externa o una respuesta falsa no se asocia al resumen local. Al cambiar el entorno o desactivar local-only, no continúa la simulación. Las rutas de gateway, Beta, workers externos y reintentos siguen bloqueadas para los snapshots sintéticos aunque se activen switches externos.
+
+Las respuestas simuladas siguen rotuladas como simulación, no generan CDR y no se presentan como aceptación SUNAT. La descarga LOCAL-SIM conserva el encabezado privado de simulación; la ruta CDR responde 404 en ese modo. Un resumen creado antes de que cambien los switches retiene su modo local y el contexto original.
+
+Verificación local ejecutada con `phpunit.xml` (SQLite `:memory:`), PHP 8.5.13:
+
+- `ElectronicReceiptSummaryTest`: 24 pruebas, 490 aserciones aprobadas.
+- `ElectronicInvoicingFoundationTest`: 26 pruebas, 355 aserciones aprobadas.
+- `ElectronicInvoicingFrontendTest`: 2 pruebas, 91 aserciones aprobadas.
+- Pint `--test`, `php -l` en PHP afectados, `npm run build` y `git diff --check` aprobados.
+- El build avisó que `caniuse-lite` está desactualizado y que algunos chunks superan 500 kB; terminó correctamente. No se actualizaron dependencias.
+
+No se usó Hostinger, no se accedió ni modificó el pedido #2 o `B001-00000001`, no se cambió `.env`, no se ejecutaron migraciones y no hubo solicitudes a SUNAT. La revisión visual en Hostinger no forma parte de esta verificación. No se ejecutó MySQL porque este ajuste no añadió esquema ni dependencias nuevas de locks; la cobertura actual de esta corrección es SQLite aislado y transporte local interceptado/simulado.

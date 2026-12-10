@@ -2,6 +2,7 @@
 
 namespace App\Http\Resources;
 
+use App\Services\SyntheticTaxProfileContext;
 use Illuminate\Http\Resources\Json\JsonResource;
 
 class ElectronicReceiptSummaryResource extends JsonResource
@@ -23,6 +24,9 @@ class ElectronicReceiptSummaryResource extends JsonResource
             'result_code' => $this->result_code,
             'result_message' => $this->result_message,
             'communication_mode' => data_get($this->snapshot, 'communication_mode', 'local_simulation'),
+            'synthetic_tax_profile_context' => data_get($this->snapshot, 'synthetic_tax_profile_context'),
+            'synthetic_tax_profile_context_label' => data_get($this->snapshot, 'synthetic_tax_profile_context') === SyntheticTaxProfileContext::CONTEXT
+                ? SyntheticTaxProfileContext::LABEL : null,
             'files' => [
                 'xml' => filled($this->xml_path),
                 'archive' => filled($this->zip_path),

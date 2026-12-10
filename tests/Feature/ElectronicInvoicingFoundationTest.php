@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Contracts\ElectronicInvoiceGateway;
 use App\Http\Resources\ElectronicDocumentResource;
 use App\Jobs\ProcessElectronicDocument;
+use App\Jobs\ProcessElectronicReceiptSummary;
 use App\Models\BusinessProfile;
 use App\Models\BusinessTaxProfileControl;
 use App\Models\BusinessTaxProfileVersion;
@@ -645,7 +646,7 @@ class ElectronicInvoicingFoundationTest extends TestCase
         app(SyntheticTaxProfileContext::class)->assertDocumentLocalGenerationAllowed($document, $order);
     }
 
-    public function test_synthetic_document_cannot_create_any_receipt_summary_attempt_or_outbox(): void
+    public function test_synthetic_document_prepares_only_a_local_simulation_summary_without_external_transport(): void
     {
         $this->app->detectEnvironment(static fn (): string => 'staging');
         config(['electronic_invoicing.enabled' => true, 'electronic_invoicing.local_only' => true]);
@@ -678,17 +679,21 @@ class ElectronicInvoicingFoundationTest extends TestCase
         Storage::disk('local')->put('synthetic/cert.p12', 'synthetic-certificate-placeholder');
         $this->app->instance(SunatSchemaBundle::class, \Mockery::mock(SunatSchemaBundle::class)->shouldReceive('inspect')->andReturn(['available' => true])->getMock());
         $this->app->instance(ElectronicInvoiceEligibility::class, \Mockery::mock(ElectronicInvoiceEligibility::class)->shouldReceive('reasons')->andReturn([])->getMock());
+        config(['electronic_invoicing.sunat.summary_xsd' => 'synthetic-summary.xsd']);
 
-        try {
-            app(ElectronicReceiptSummaryService::class)->confirm([['id' => $document->id, 'version' => 2]], $actor);
-            $this->fail('Synthetic QA tax snapshots must not be added to local or external receipt summaries.');
-        } catch (HttpException $exception) {
-            $this->assertSame(409, $exception->getStatusCode());
-        }
-        $this->assertDatabaseCount('electronic_receipt_summaries', 0);
-        $this->assertDatabaseCount('electronic_receipt_summary_attempts', 0);
-        $this->assertDatabaseCount('electronic_receipt_summary_outbox', 0);
-        $this->assertDatabaseCount('electronic_document_series', 0);
+        Queue::fake();
+        $summary = app(ElectronicReceiptSummaryService::class)->confirm([['id' => $document->id, 'version' => 2]], $actor);
+
+        $this->assertSame('local_simulation', data_get($summary->snapshot, 'communication_mode'));
+        $this->assertSame('synthetic_qa', data_get($summary->snapshot, 'synthetic_tax_profile_context'));
+        $this->assertSame('synthetic_qa', data_get($summary->snapshot, 'documents.0.amounts_snapshot.tax_profile_snapshot.profile_context'));
+        $this->assertNull($summary->external_ticket);
+        $this->assertSame(1, DB::table('electronic_receipt_summaries')->count());
+        $this->assertSame(1, DB::table('electronic_receipt_summary_attempts')->count());
+        $this->assertSame(1, DB::table('electronic_receipt_summary_outbox')->count());
+        $this->assertSame(1, DB::table('electronic_document_series')->where('document_type', 'daily_summary')->count());
+        $this->assertSame(0, DB::table('electronic_document_series')->where('document_type', '!=', 'daily_summary')->count());
+        Queue::assertPushedOn('electronic-invoices', ProcessElectronicReceiptSummary::class);
     }
 
     public function test_admin_configures_operational_mode_but_unsupported_issue_is_controlled_and_does_not_fake_acceptance(): void

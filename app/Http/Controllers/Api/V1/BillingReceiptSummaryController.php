@@ -12,13 +12,14 @@ use App\Services\ElectronicInvoicingMode;
 use App\Services\ElectronicReceiptSummaryCommunicationService;
 use App\Services\ElectronicReceiptSummaryService;
 use App\Services\SunatSchemaBundle;
+use App\Services\SyntheticTaxProfileContext;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 
 class BillingReceiptSummaryController extends Controller
 {
-    public function __construct(private ElectronicReceiptSummaryService $summaries, private ElectronicReceiptSummaryCommunicationService $communication, private ElectronicInvoicingMode $mode) {}
+    public function __construct(private ElectronicReceiptSummaryService $summaries, private ElectronicReceiptSummaryCommunicationService $communication, private ElectronicInvoicingMode $mode, private SyntheticTaxProfileContext $syntheticProfiles) {}
 
     public function eligible(ElectronicInvoiceEligibility $eligibility)
     {
@@ -52,6 +53,7 @@ class BillingReceiptSummaryController extends Controller
             $setupBlockers[] = 'durable_queue_connection_mismatch';
         }
         $betaEnabled = (bool) config('electronic_invoicing.receipt_beta.enabled');
+        $communicationMode = $betaEnabled && ! $this->mode->blocksExternalTransport() ? 'sunat_beta' : 'local_simulation';
         if ($betaEnabled && ! $this->mode->blocksExternalTransport()) {
             if (! app()->environment('testing', 'local')) {
                 $setupBlockers[] = 'beta_transport_qa_only';
@@ -72,8 +74,11 @@ class BillingReceiptSummaryController extends Controller
             ->orderBy('confirmed_at')->orderBy('id')->limit(500)->get();
 
         return response()->json([
-            'data' => $rows->map(function (ElectronicDocument $document) use ($eligibility, $setupBlockers): array {
+            'data' => $rows->map(function (ElectronicDocument $document) use ($eligibility, $setupBlockers, $communicationMode): array {
                 $reasons = $document->order ? $eligibility->reasons($document, $document->order) : ['order_missing'];
+                if (! $this->syntheticProfiles->allowsDocumentSummaryPreparation($document, $document->order, $communicationMode)) {
+                    $reasons[] = 'synthetic_profile_local_simulation_required';
+                }
                 $reasons = array_values(array_unique([...$setupBlockers, ...$reasons]));
 
                 return [
@@ -86,6 +91,8 @@ class BillingReceiptSummaryController extends Controller
                     'document_number' => $document->document_number === null ? null : (int) $document->document_number,
                     'total' => data_get($document->amounts_snapshot, 'total'),
                     'tax_calculation_status' => $document->tax_calculation_status,
+                    'synthetic_tax_profile_context' => data_get($document->amounts_snapshot, 'tax_profile_snapshot.profile_context'),
+                    'synthetic_tax_profile_context_label' => data_get($document->amounts_snapshot, 'tax_profile_snapshot.profile_context_label'),
                     'files' => ['xml' => filled($document->xml_path), 'archive' => filled($document->zip_path), 'pdf' => true],
                     'eligible' => $reasons === [],
                     'blocking_reasons' => $reasons,
@@ -94,7 +101,7 @@ class BillingReceiptSummaryController extends Controller
             'meta' => [
                 'preparation_available' => $setupBlockers === [],
                 'blocking_reasons' => $setupBlockers,
-                'communication_mode' => $betaEnabled && ! $this->mode->blocksExternalTransport() ? 'sunat_beta' : 'local_simulation',
+                'communication_mode' => $communicationMode,
                 'local_only' => $this->mode->stagingLocalOnly(),
                 'external_transport_enabled' => ! $this->mode->blocksExternalTransport() && $betaEnabled,
             ],
@@ -115,6 +122,9 @@ class BillingReceiptSummaryController extends Controller
                 'external_ticket' => $summary->external_ticket,
                 'communication_status' => $summary->communication_status,
                 'communication_mode' => data_get($summary->snapshot, 'communication_mode', 'local_simulation'),
+                'synthetic_tax_profile_context' => data_get($summary->snapshot, 'synthetic_tax_profile_context'),
+                'synthetic_tax_profile_context_label' => data_get($summary->snapshot, 'synthetic_tax_profile_context') === SyntheticTaxProfileContext::CONTEXT
+                    ? SyntheticTaxProfileContext::LABEL : null,
             ])->all(),
             'meta' => ['current_page' => $page->currentPage(), 'last_page' => $page->lastPage(), 'total' => $page->total()],
         ]);

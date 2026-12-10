@@ -74,9 +74,10 @@ class ElectronicReceiptSummaryService
             $now = now();
             $issuer = null;
             $frozen = [];
+            $communicationMode = $betaTransportEnabled ? 'sunat_beta' : 'local_simulation';
             foreach ($documents as $id => $document) {
                 $order = $orders->get($document->order_id);
-                $this->syntheticProfiles->assertDocumentExternalUseAllowed($document, $order);
+                $this->syntheticProfiles->assertDocumentSummaryPreparationAllowed($document, $order, $communicationMode);
                 abort_if(collect(data_get($document->lines_snapshot, 'items', []))->contains(fn (array $line): bool => ($line['line_type'] ?? 'product') === 'service'), 409, 'Los documentos con líneas de servicio no se pueden incluir ni comunicar mediante resúmenes en esta etapa.');
                 abort_unless($order && $document->document_type === 'boleta' && $order->requested_receipt_type === 'boleta', 409, 'Solo se admiten boletas solicitadas para la venta correspondiente.');
                 abort_unless($document->status === 'ready_for_summary'
@@ -123,7 +124,13 @@ class ElectronicReceiptSummaryService
             $batch = ElectronicReceiptSummary::query()->create([
                 'issuer_tax_id' => $issuer, 'environment' => 'testing', 'issue_date' => $date, 'sequence' => $sequence,
                 'document_id' => $documentId, 'status' => 'queued', 'document_count' => count($frozen),
-                'snapshot' => ['documents' => $frozen, 'communication_mode' => $betaTransportEnabled ? 'sunat_beta' : 'local_simulation', 'source' => 'locked_electronic_document_snapshots'],
+                'snapshot' => [
+                    'documents' => $frozen,
+                    'communication_mode' => $communicationMode,
+                    'synthetic_tax_profile_context' => collect($frozen)->contains(fn (array $item): bool => data_get($item, 'amounts_snapshot.tax_profile_snapshot.profile_context') === SyntheticTaxProfileContext::CONTEXT)
+                        ? SyntheticTaxProfileContext::CONTEXT : null,
+                    'source' => 'locked_electronic_document_snapshots',
+                ],
                 'confirmed_by' => $actor->id, 'confirmed_at' => $now,
             ]);
             ElectronicReceiptSummaryEvent::query()->create([

@@ -22,14 +22,32 @@ class ElectronicReceiptSummaryCommunicationService
     /** @param array<string, mixed> $result */
     public function persistSubmission(int $summaryId, int $attemptId, array $result): void
     {
-        $this->syntheticProfiles->assertSummaryExternalUseAllowed(ElectronicReceiptSummary::query()->findOrFail($summaryId));
-        if (($result['simulated'] ?? false) !== true) {
+        $summary = ElectronicReceiptSummary::query()->findOrFail($summaryId);
+        $persistedMode = (string) data_get($summary->snapshot, 'communication_mode', 'local_simulation');
+        if ($persistedMode === 'local_simulation') {
+            $this->syntheticProfiles->assertSummaryLocalSimulationAllowed($summary);
+            abort_unless(($result['simulated'] ?? null) === true && ($result['mode'] ?? 'local_simulation') === 'local_simulation', 409,
+                'Un resumen LOCAL-SIM solo puede guardar una respuesta producida por el adaptador local; no se aceptan respuestas externas.');
+        } elseif ($persistedMode === 'sunat_beta') {
+            $this->syntheticProfiles->assertSummaryExternalUseAllowed($summary);
+            abort_unless(($result['simulated'] ?? null) === false && ($result['mode'] ?? null) === 'sunat_beta', 409,
+                'La respuesta no coincide con el modo Beta persistido para el resumen.');
+        } else {
+            abort(409, 'El modo persistido del resumen no es compatible.');
+        }
+
+        if ($persistedMode === 'sunat_beta') {
             $this->persistExternalResponse($summaryId, $attemptId, $result, true);
 
             return;
         }
-        DB::transaction(function () use ($summaryId, $attemptId, $result): void {
+        DB::transaction(function () use ($summaryId, $attemptId, $result, $persistedMode): void {
             [$summary, $attempt, $items, $documents] = $this->lockSummaryContext($summaryId, $attemptId);
+            abort_unless(data_get($summary->snapshot, 'communication_mode', 'local_simulation') === $persistedMode, 409,
+                'El modo persistido del resumen cambió antes de guardar la respuesta.');
+            if ($persistedMode === 'local_simulation') {
+                $this->syntheticProfiles->assertSummaryLocalSimulationAllowed($summary);
+            }
             if ($summary->status !== 'processing' || $attempt->status !== 'processing' || ($result['simulated'] ?? false) !== true) {
                 return;
             }
@@ -87,7 +105,7 @@ class ElectronicReceiptSummaryCommunicationService
 
         $query = DB::transaction(function () use ($summaryId, $actor): ?array {
             [$summary, $attempt] = $this->lockSummaryContext($summaryId);
-            $this->syntheticProfiles->assertSummaryExternalUseAllowed($summary);
+            $this->syntheticProfiles->assertSummaryProcessingAllowed($summary);
             if (! in_array($summary->communication_status, ['ticket_pending', 'uncertain'], true)) {
                 return null;
             }
@@ -136,14 +154,32 @@ class ElectronicReceiptSummaryCommunicationService
     /** Public for deterministic late/duplicate response tests; never accepts unsimulated responses. */
     public function persistQueryResponse(int $summaryId, int $attemptId, array $result): void
     {
-        $this->syntheticProfiles->assertSummaryExternalUseAllowed(ElectronicReceiptSummary::query()->findOrFail($summaryId));
-        if (($result['simulated'] ?? false) !== true) {
+        $summary = ElectronicReceiptSummary::query()->findOrFail($summaryId);
+        $persistedMode = (string) data_get($summary->snapshot, 'communication_mode', 'local_simulation');
+        if ($persistedMode === 'local_simulation') {
+            $this->syntheticProfiles->assertSummaryLocalSimulationAllowed($summary);
+            abort_unless(($result['simulated'] ?? null) === true && ($result['mode'] ?? 'local_simulation') === 'local_simulation', 409,
+                'La consulta LOCAL-SIM solo puede guardar una respuesta del adaptador local.');
+        } elseif ($persistedMode === 'sunat_beta') {
+            $this->syntheticProfiles->assertSummaryExternalUseAllowed($summary);
+            abort_unless(($result['simulated'] ?? null) === false && ($result['mode'] ?? null) === 'sunat_beta', 409,
+                'La respuesta no coincide con el modo Beta persistido para el resumen.');
+        } else {
+            abort(409, 'El modo persistido del resumen no es compatible.');
+        }
+
+        if ($persistedMode === 'sunat_beta') {
             $this->persistExternalResponse($summaryId, $attemptId, $result, false);
 
             return;
         }
-        DB::transaction(function () use ($summaryId, $attemptId, $result): void {
+        DB::transaction(function () use ($summaryId, $attemptId, $result, $persistedMode): void {
             [$summary, $attempt, $items, $documents] = $this->lockSummaryContext($summaryId, $attemptId);
+            abort_unless(data_get($summary->snapshot, 'communication_mode', 'local_simulation') === $persistedMode, 409,
+                'El modo persistido del resumen cambió antes de guardar la consulta.');
+            if ($persistedMode === 'local_simulation') {
+                $this->syntheticProfiles->assertSummaryLocalSimulationAllowed($summary);
+            }
             if (($result['simulated'] ?? false) !== true || $attempt->local_simulation_id !== $summary->local_simulation_id) {
                 abort(409, 'La respuesta no pertenece a una simulación local de este resumen.');
             }
@@ -251,6 +287,7 @@ class ElectronicReceiptSummaryCommunicationService
 
         DB::transaction(function () use ($summaryId, $attemptId, $result, $communicationStatus, $summaryStatus, $hash, $cdr, $submission): void {
             [$summary, $attempt, $items, $documents] = $this->lockSummaryContext($summaryId, $attemptId);
+            $this->syntheticProfiles->assertSummaryExternalUseAllowed($summary);
             if (($summary->snapshot['communication_mode'] ?? null) !== 'sunat_beta'
                 || $summary->environment !== 'testing'
                 || ($submission && ($summary->status !== 'processing' || $attempt->status !== 'processing'))

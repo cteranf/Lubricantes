@@ -181,7 +181,7 @@ Route::prefix('v1')->group(function () {
             Route::post('/receipt-summaries', [BillingReceiptSummaryController::class, 'store'])->name('receipt-summaries.store');
             Route::get('/receipt-summaries/{id}', [BillingReceiptSummaryController::class, 'show'])->whereNumber('id')->name('receipt-summaries.show');
             Route::post('/receipt-summaries/{id}/query', [BillingReceiptSummaryController::class, 'query'])->whereNumber('id')->name('receipt-summaries.query');
-            Route::get('/receipt-summaries/{id}/files/{type}', [BillingReceiptSummaryController::class, 'download'])->whereNumber('id')->whereIn('type', ['xml', 'archive'])->name('receipt-summaries.files.download');
+            Route::get('/receipt-summaries/{id}/files/{type}', [BillingReceiptSummaryController::class, 'download'])->whereNumber('id')->whereIn('type', ['xml', 'archive', 'cdr'])->name('receipt-summaries.files.download');
             Route::put('/electronic-documents/{id}', [BillingElectronicDocumentController::class, 'update'])->whereNumber('id')->name('electronic-documents.update');
             Route::post('/electronic-documents/{id}/issue', [BillingElectronicDocumentController::class, 'issue'])->whereNumber('id')->name('electronic-documents.issue');
             Route::post('/electronic-documents/{id}/query', [BillingElectronicDocumentController::class, 'query'])->whereNumber('id')->name('electronic-documents.query');

@@ -913,6 +913,144 @@ class ElectronicReceiptSummaryTest extends TestCase
         $this->app->detectEnvironment(static fn (): string => 'testing');
     }
 
+    public function test_synthetic_receipt_uses_only_local_simulation_for_summary_processing_query_and_retries(): void
+    {
+        $this->app->detectEnvironment(static fn (): string => 'staging');
+        config([
+            'electronic_invoicing.local_only' => true,
+            'electronic_invoicing.receipt_beta.enabled' => true,
+            'electronic_invoicing.receipt_simulation.scenario' => 'pending',
+        ]);
+        $actor = User::factory()->create(['role' => 'billing', 'is_active' => true]);
+        $document = $this->issueReceipt($this->markSyntheticQa($this->eligibleReceipt()), $actor);
+        Sanctum::actingAs($actor);
+
+        $eligible = $this->getJson('/api/v1/billing/receipt-summaries/eligible')->assertOk()
+            ->assertJsonPath('meta.communication_mode', 'local_simulation')
+            ->assertJsonPath('meta.local_only', true)
+            ->assertJsonPath('meta.external_transport_enabled', false)
+            ->assertJsonPath('data.0.eligible', true)
+            ->assertJsonPath('data.0.synthetic_tax_profile_context', 'synthetic_qa')
+            ->assertJsonPath('data.0.synthetic_tax_profile_context_label', 'ESCENARIO SINTÉTICO QA — NO ES DECLARACIÓN TRIBUTARIA REAL');
+        $this->assertSame($document->id, $eligible->json('data.0.id'));
+
+        config(['electronic_invoicing.local_only' => false]);
+        $this->getJson('/api/v1/billing/receipt-summaries/eligible')->assertOk()
+            ->assertJsonPath('meta.communication_mode', 'sunat_beta')
+            ->assertJsonPath('data.0.eligible', false)
+            ->assertJsonPath('data.0.synthetic_tax_profile_context', 'synthetic_qa')
+            ->assertJsonFragment(['synthetic_profile_local_simulation_required']);
+        config(['electronic_invoicing.local_only' => true]);
+
+        $this->postJson('/api/v1/billing/receipt-summaries', [
+            'documents' => [['id' => $document->id, 'version' => $document->version]],
+            'simulated' => true,
+        ])->assertUnprocessable();
+        $this->assertDatabaseCount('electronic_receipt_summaries', 0);
+
+        $response = $this->postJson('/api/v1/billing/receipt-summaries', [
+            'documents' => [['id' => $document->id, 'version' => $document->version]],
+        ])->assertAccepted()
+            ->assertJsonPath('message', 'Resumen preparado en modo local-only de QA. No se transmitió ni se consultó SUNAT.')
+            ->assertJsonPath('data.communication_mode', 'local_simulation')
+            ->assertJsonPath('data.synthetic_tax_profile_context', 'synthetic_qa')
+            ->assertJsonPath('data.synthetic_tax_profile_context_label', 'ESCENARIO SINTÉTICO QA — NO ES DECLARACIÓN TRIBUTARIA REAL')
+            ->assertJsonPath('data.external_ticket', null)
+            ->assertJsonPath('data.files.cdr', false);
+        $summary = ElectronicReceiptSummary::query()->findOrFail($response->json('data.id'));
+        $attempt = $summary->attempts()->firstOrFail();
+        $this->assertSame('synthetic_qa', data_get($summary->snapshot, 'synthetic_tax_profile_context'));
+        $this->assertSame('synthetic_qa', data_get($summary->snapshot, 'documents.0.amounts_snapshot.tax_profile_snapshot.profile_context'));
+
+        Queue::fake();
+        $this->assertSame(1, (new ElectronicReceiptSummaryOutboxPublisher)->publishPending((int) $summary->id));
+        Queue::assertPushedOn('electronic-invoices', ProcessElectronicReceiptSummary::class);
+        app(ProcessElectronicReceiptSummary::class, ['summaryId' => $summary->id, 'attemptId' => $attempt->id])
+            ->handle(app(SunatUblReceiptSummaryBuilder::class), app(SunatXmlSignatureService::class), app(SunatSchemaBundle::class));
+
+        $summary->refresh();
+        $this->assertSame('simulated_processing_pending', $summary->status);
+        $this->assertStringStartsWith('LOCAL-SIM-', (string) $summary->local_simulation_id);
+        $this->assertNull($summary->external_ticket);
+        $this->assertNull($summary->response_path);
+        $this->assertDatabaseCount('electronic_receipt_summary_attempts', 1);
+        $this->get('/api/v1/billing/receipt-summaries/'.$summary->id.'/files/xml')->assertOk()
+            ->assertHeader('X-Receipt-Simulation', 'local-only');
+        $this->get('/api/v1/billing/receipt-summaries/'.$summary->id.'/files/cdr')->assertNotFound();
+
+        foreach ([['environment' => 'production', 'local_only' => true], ['environment' => 'staging', 'local_only' => false]] as $configuration) {
+            $this->app->detectEnvironment(static fn (): string => $configuration['environment']);
+            config(['electronic_invoicing.local_only' => $configuration['local_only']]);
+            $this->postJson('/api/v1/billing/receipt-summaries/'.$summary->id.'/query', [])->assertStatus(409);
+            $this->assertSame(0, (int) $attempt->fresh()->query_count);
+        }
+
+        $this->app->detectEnvironment(static fn (): string => 'staging');
+        config([
+            'electronic_invoicing.local_only' => true,
+            'electronic_invoicing.receipt_simulation.scenario' => 'accepted',
+        ]);
+        $this->postJson('/api/v1/billing/receipt-summaries/'.$summary->id.'/query', [])->assertOk()
+            ->assertJsonPath('data.status', 'simulated_accepted')
+            ->assertJsonPath('data.communication_status', 'accepted')
+            ->assertJsonPath('data.external_ticket', null)
+            ->assertJsonPath('data.files.cdr', false);
+
+        try {
+            app(ElectronicReceiptSummaryCommunicationService::class)->persistSubmission((int) $summary->id, (int) $attempt->id, [
+                'simulated' => false, 'mode' => 'sunat_beta', 'type' => 'accepted', 'external_ticket' => 'not-a-real-ticket',
+            ]);
+            $this->fail('An external answer must not be persisted for a frozen LOCAL-SIM summary.');
+        } catch (HttpException $exception) {
+            $this->assertSame(409, $exception->getStatusCode());
+        }
+        try {
+            app(ElectronicReceiptSummaryCommunicationService::class)->persistQueryResponse((int) $summary->id, (int) $attempt->id, [
+                'simulated' => false, 'mode' => 'sunat_beta', 'type' => 'accepted', 'external_ticket' => 'not-a-real-ticket',
+            ]);
+            $this->fail('A Beta response must not be persisted as the result of a local query.');
+        } catch (HttpException $exception) {
+            $this->assertSame(409, $exception->getStatusCode());
+        }
+
+        $this->postJson('/api/v1/billing/receipt-summaries', [
+            'documents' => [['id' => $document->id, 'version' => $document->version]],
+        ])->assertStatus(409);
+        $this->assertDatabaseCount('electronic_receipt_summaries', 1);
+        $this->assertDatabaseCount('electronic_receipt_summary_attempts', 1);
+        $this->assertNull($summary->fresh()->external_ticket);
+        Http::assertNothingSent();
+        $this->app->detectEnvironment(static fn (): string => 'testing');
+    }
+
+    public function test_previously_queued_synthetic_summary_revalidates_local_only_before_worker_processing(): void
+    {
+        $this->app->detectEnvironment(static fn (): string => 'staging');
+        config(['electronic_invoicing.local_only' => true]);
+        $actor = User::factory()->create(['role' => 'billing', 'is_active' => true]);
+        $document = $this->issueReceipt($this->markSyntheticQa($this->eligibleReceipt()), $actor);
+        Sanctum::actingAs($actor);
+        $response = $this->postJson('/api/v1/billing/receipt-summaries', [
+            'documents' => [['id' => $document->id, 'version' => $document->version]],
+        ])->assertAccepted();
+        $summary = ElectronicReceiptSummary::query()->findOrFail($response->json('data.id'));
+        $attempt = $summary->attempts()->firstOrFail();
+        DB::table('electronic_receipt_summary_outbox')->where('electronic_receipt_summary_attempt_id', $attempt->id)
+            ->update(['published_at' => now()]); // Represents a job published before the switch changed.
+
+        config(['electronic_invoicing.local_only' => false, 'electronic_invoicing.receipt_beta.enabled' => true]);
+        app(ProcessElectronicReceiptSummary::class, ['summaryId' => $summary->id, 'attemptId' => $attempt->id])
+            ->handle(app(SunatUblReceiptSummaryBuilder::class), app(SunatXmlSignatureService::class), app(SunatSchemaBundle::class));
+
+        $summary->refresh();
+        $this->assertSame('local_preparation_failed', $summary->status);
+        $this->assertNull($summary->local_simulation_id);
+        $this->assertNull($summary->external_ticket);
+        $this->assertSame('local_preparation_failed', $attempt->fresh()->status);
+        Http::assertNothingSent();
+        $this->app->detectEnvironment(static fn (): string => 'testing');
+    }
+
     public function test_beta_preflight_failure_is_not_reported_as_transmitted_and_keeps_numbered_evidence(): void
     {
         config(['electronic_invoicing.receipt_beta.enabled' => false]);
@@ -973,6 +1111,24 @@ class ElectronicReceiptSummaryTest extends TestCase
         $this->assertNull($withoutTicket->fresh()->external_ticket);
         $this->assertSame($eventCount + 2, ElectronicReceiptSummaryEvent::query()->whereIn('electronic_receipt_summary_id', [$withTicket->id, $withoutTicket->id])->count());
         Http::assertNothingSent();
+    }
+
+    private function markSyntheticQa(ElectronicDocument $document): ElectronicDocument
+    {
+        $label = 'ESCENARIO SINTÉTICO QA — NO ES DECLARACIÓN TRIBUTARIA REAL';
+        $profileSnapshot = $document->order->tax_profile_snapshot ?? [];
+        $profileSnapshot['profile_context'] = 'synthetic_qa';
+        $profileSnapshot['profile_context_label'] = $label;
+        $document->order->forceFill(['tax_profile_snapshot' => $profileSnapshot])->save();
+
+        $amountsSnapshot = $document->amounts_snapshot;
+        $taxProfileSnapshot = data_get($amountsSnapshot, 'tax_profile_snapshot', []);
+        $taxProfileSnapshot['profile_context'] = 'synthetic_qa';
+        $taxProfileSnapshot['profile_context_label'] = $label;
+        data_set($amountsSnapshot, 'tax_profile_snapshot', $taxProfileSnapshot);
+        $document->forceFill(['amounts_snapshot' => $amountsSnapshot])->save();
+
+        return $document->fresh();
     }
 
     private function eligibleReceipt(bool $completeTax = true): ElectronicDocument

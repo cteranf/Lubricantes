@@ -62,7 +62,7 @@ class ProcessElectronicReceiptSummary implements ShouldQueue
             $summary = ElectronicReceiptSummary::query()->with('items.document')->findOrFail($this->summaryId);
             $mode = (string) data_get($summary->snapshot, 'communication_mode', 'local_simulation');
             $betaMode = $mode === 'sunat_beta';
-            app(SyntheticTaxProfileContext::class)->assertSummaryExternalUseAllowed($summary);
+            app(SyntheticTaxProfileContext::class)->assertSummaryProcessingAllowed($summary);
             abort_unless(in_array($mode, ['local_simulation', 'sunat_beta'], true), 409, 'The summary communication mode is not supported.');
             if ($betaMode) {
                 abort_unless(! app(ElectronicInvoicingMode::class)->blocksExternalTransport()
