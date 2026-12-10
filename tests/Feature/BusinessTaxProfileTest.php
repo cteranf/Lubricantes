@@ -10,6 +10,7 @@ use App\Services\AuditService;
 use App\Services\BusinessTaxProfileService;
 use App\Support\AuditEventData;
 use Carbon\CarbonImmutable;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -87,9 +88,58 @@ class BusinessTaxProfileTest extends TestCase
         $this->assertSame(1, DB::table('business_tax_profile_versions')->count());
     }
 
+    public function test_synthetic_qa_context_is_guarded_versioned_audited_and_part_of_idempotency(): void
+    {
+        $this->app->detectEnvironment(static fn (): string => 'staging');
+        config(['electronic_invoicing.local_only' => true]);
+        Sanctum::actingAs($this->admin());
+        $payload = $this->payload(['regime_code' => 'rmt', 'profile_context' => 'synthetic_qa']);
+
+        $created = $this->postJson('/api/v1/admin/business-tax-profile/versions', $payload)
+            ->assertCreated()
+            ->assertJsonPath('data.version.profile_context', 'synthetic_qa')
+            ->assertJsonPath('data.version.profile_context_label', 'ESCENARIO SINTÉTICO QA — NO ES DECLARACIÓN TRIBUTARIA REAL')
+            ->assertJsonPath('data.effective_profile.profile_context', 'synthetic_qa')
+            ->assertJsonPath('data.effective_profile.eligibility_status', 'pending_review');
+
+        $versionId = (int) $created->json('data.version.id');
+        $this->assertDatabaseHas('business_tax_profile_versions', [
+            'id' => $versionId, 'regime_code' => 'rmt', 'profile_context' => 'synthetic_qa',
+            'profile_context_label' => 'ESCENARIO SINTÉTICO QA — NO ES DECLARACIÓN TRIBUTARIA REAL',
+        ]);
+        $audit = AuditLog::query()->where('auditable_id', (string) $versionId)->firstOrFail();
+        $metadata = is_array($audit->metadata) ? $audit->metadata : json_decode((string) $audit->metadata, true);
+        $this->assertSame('synthetic_qa', $metadata['context']);
+        $this->assertSame('ESCENARIO SINTÉTICO QA — NO ES DECLARACIÓN TRIBUTARIA REAL', $metadata['context_label']);
+
+        $this->postJson('/api/v1/admin/business-tax-profile/versions', $payload)
+            ->assertOk()->assertJsonPath('data.replayed', true)
+            ->assertJsonPath('data.version.profile_context', 'synthetic_qa');
+        $this->postJson('/api/v1/admin/business-tax-profile/versions', array_replace($payload, ['profile_context' => null]))
+            ->assertStatus(409);
+        $this->assertSame(1, DB::table('business_tax_profile_versions')->count());
+        $this->assertSame(1, DB::table('audit_logs')->where('action', 'business_tax_profile.version_created')->count());
+    }
+
+    public function test_synthetic_qa_context_rejects_non_staging_or_disabled_local_only_without_writes(): void
+    {
+        Sanctum::actingAs($this->admin());
+        config(['electronic_invoicing.local_only' => true]);
+        $payload = $this->payload(['profile_context' => 'synthetic_qa']);
+        $this->postJson('/api/v1/admin/business-tax-profile/versions', $payload)
+            ->assertStatus(409);
+        $this->assertSame(0, DB::table('business_tax_profile_versions')->count());
+
+        $this->app->detectEnvironment(static fn (): string => 'staging');
+        config(['electronic_invoicing.local_only' => false]);
+        $this->postJson('/api/v1/admin/business-tax-profile/versions', $payload)
+            ->assertStatus(409);
+        $this->assertSame(0, DB::table('business_tax_profile_versions')->count());
+    }
+
     public function test_only_active_administrators_can_read_history_or_write_versions(): void
     {
-        $payload = $this->payload();
+        $payload = $this->payload(['profile_context' => 'synthetic_qa']);
         $this->getJson('/api/v1/admin/business-tax-profile')->assertUnauthorized();
         $this->postJson('/api/v1/admin/business-tax-profile/versions', $payload)->assertUnauthorized();
 
@@ -239,6 +289,79 @@ class BusinessTaxProfileTest extends TestCase
         $migration->up();
         $this->assertTrue(Schema::hasTable('business_tax_profile_versions'));
         $this->assertSame(0, DB::table('business_tax_profile_controls')->value('current_version'));
+    }
+
+    public function test_synthetic_context_migration_rollback_refuses_to_drop_qa_marker(): void
+    {
+        $this->postJson('/api/v1/admin/business-tax-profile/versions', $this->payload())->assertUnauthorized();
+        $migration = require database_path('migrations/2026_12_09_000000_add_context_to_business_tax_profile_versions.php');
+        DB::table('business_tax_profile_versions')->insert([
+            'version' => 1, 'action' => 'declared', 'regime_code' => 'rmt', 'effective_from' => '2026-12-01',
+            'reason_code' => 'initial_declaration', 'profile_context' => 'synthetic_qa',
+            'profile_context_label' => 'ESCENARIO SINTÉTICO QA — NO ES DECLARACIÓN TRIBUTARIA REAL',
+            'idempotency_key' => '11111111-1111-4111-8111-111111111111', 'request_hash' => str_repeat('a', 64),
+            'actor_id' => $this->admin()->id, 'recorded_at' => now(), 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        try {
+            $migration->down();
+            $this->fail('The rollback must preserve synthetic profile history.');
+        } catch (RuntimeException $exception) {
+            $this->assertStringContainsString('deben conservarse', $exception->getMessage());
+        }
+        $this->assertTrue(Schema::hasColumn('business_tax_profile_versions', 'profile_context'));
+        $this->assertSame('synthetic_qa', DB::table('business_tax_profile_versions')->value('profile_context'));
+    }
+
+    public function test_context_migration_can_rollback_empty_schema_and_be_reapplied(): void
+    {
+        $migration = require database_path('migrations/2026_12_09_000000_add_context_to_business_tax_profile_versions.php');
+        $migration->down();
+        $this->assertFalse(Schema::hasColumn('business_tax_profile_versions', 'profile_context'));
+        $migration->up();
+        $this->assertTrue(Schema::hasColumn('business_tax_profile_versions', 'profile_context'));
+        $this->assertTrue(Schema::hasColumn('business_tax_profile_versions', 'profile_context_label'));
+    }
+
+    public function test_database_rejects_incompatible_profile_context_and_label_on_insert_and_update(): void
+    {
+        $actor = $this->admin();
+        $base = [
+            'version' => 1, 'action' => 'declared', 'regime_code' => 'rmt', 'effective_from' => '2026-12-01',
+            'reason_code' => 'initial_declaration', 'profile_context' => null, 'profile_context_label' => null,
+            'idempotency_key' => '13000000-0000-4000-8000-000000000001', 'request_hash' => str_repeat('a', 64),
+            'actor_id' => $actor->id, 'recorded_at' => now(), 'created_at' => now(), 'updated_at' => now(),
+        ];
+        $id = DB::table('business_tax_profile_versions')->insertGetId($base);
+        $invalidPairs = [
+            ['profile_context' => 'other', 'profile_context_label' => 'ESCENARIO SINTÉTICO QA — NO ES DECLARACIÓN TRIBUTARIA REAL'],
+            ['profile_context' => 'SYNTHETIC_QA', 'profile_context_label' => 'ESCENARIO SINTÉTICO QA — NO ES DECLARACIÓN TRIBUTARIA REAL'],
+            ['profile_context' => 'synthetic_qa', 'profile_context_label' => 'Etiqueta no autorizada'],
+            ['profile_context' => 'synthetic_qa', 'profile_context_label' => 'escenario sintético QA — NO ES DECLARACIÓN TRIBUTARIA REAL'],
+            ['profile_context' => null, 'profile_context_label' => 'ESCENARIO SINTÉTICO QA — NO ES DECLARACIÓN TRIBUTARIA REAL'],
+            ['profile_context' => 'synthetic_qa', 'profile_context_label' => null],
+        ];
+
+        foreach ($invalidPairs as $index => $pair) {
+            try {
+                DB::table('business_tax_profile_versions')->insert(array_merge($base, $pair, [
+                    'version' => $index + 2,
+                    'idempotency_key' => sprintf('13000000-0000-4000-8000-%012d', $index + 2),
+                    'request_hash' => str_repeat(chr(98 + $index), 64),
+                ]));
+                $this->fail('The database must reject an incompatible context/label pair on insert.');
+            } catch (QueryException) {
+                $this->assertDatabaseCount('business_tax_profile_versions', 1);
+            }
+
+            try {
+                DB::table('business_tax_profile_versions')->where('id', $id)->update($pair);
+                $this->fail('The database must reject an incompatible context/label pair on update.');
+            } catch (QueryException) {
+                $this->assertDatabaseHas('business_tax_profile_versions', [
+                    'id' => $id, 'profile_context' => null, 'profile_context_label' => null,
+                ]);
+            }
+        }
     }
 
     private function admin(): User

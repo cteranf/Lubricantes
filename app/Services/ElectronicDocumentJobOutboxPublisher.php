@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Jobs\ProcessElectronicDocument;
 use App\Models\ElectronicDocument;
 use App\Models\ElectronicDocumentAttempt;
+use App\Models\ElectronicDocumentEvent;
 use App\Models\ElectronicDocumentOutbox;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
@@ -49,6 +50,26 @@ class ElectronicDocumentJobOutboxPublisher
                 $attempt = ElectronicDocumentAttempt::query()->whereKey($attemptCandidate->id)->lockForUpdate()->first();
                 $outbox = ElectronicDocumentOutbox::query()->whereKey($outboxId)->lockForUpdate()->first();
                 if (! $document || ! $attempt || ! $outbox || $outbox->published_at) {
+                    return false;
+                }
+                if (app(SyntheticTaxProfileContext::class)->isSyntheticDocument($document, $document->order)) {
+                    $document->status = 'transmission_blocked';
+                    $document->result_code = 'SYNTHETIC_QA_EXTERNAL_TRANSPORT_BLOCKED';
+                    $document->result_message = 'El snapshot synthetic_qa bloqueó la publicación del trabajo fiscal; no se encoló.';
+                    $document->save();
+                    $attempt->status = 'failed';
+                    $attempt->response_code = 'synthetic_qa_external_transport_blocked';
+                    $attempt->safe_observations = 'El trabajo se detuvo antes de publicarse en la cola.';
+                    $attempt->completed_at = now();
+                    $attempt->save();
+                    $outbox->published_at = now();
+                    $outbox->save();
+                    ElectronicDocumentEvent::query()->create([
+                        'electronic_document_id' => $document->id, 'actor_id' => null, 'event_type' => 'synthetic_qa_outbox_blocked',
+                        'version_from' => $document->version, 'version_to' => $document->version,
+                        'changed_fields' => ['status', 'result_code'], 'created_at' => now(),
+                    ]);
+
                     return false;
                 }
                 if ($document->status !== 'queued' || $attempt->status !== 'queued') {

@@ -19,6 +19,8 @@ class BusinessTaxProfileVersion extends Model
         'regime_code',
         'effective_from',
         'reason_code',
+        'profile_context',
+        'profile_context_label',
         'idempotency_key',
         'request_hash',
         'actor_id',

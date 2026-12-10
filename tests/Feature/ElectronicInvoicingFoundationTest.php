@@ -13,6 +13,7 @@ use App\Models\ElectronicDocument;
 use App\Models\ElectronicDocumentAttempt;
 use App\Models\ElectronicDocumentOutbox;
 use App\Models\ElectronicInvoiceSetting;
+use App\Models\ElectronicReceiptSummary;
 use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\User;
@@ -21,10 +22,12 @@ use App\Services\ElectronicDocumentEmissionService;
 use App\Services\ElectronicDocumentJobOutboxPublisher;
 use App\Services\ElectronicDocumentRecoveryService;
 use App\Services\ElectronicInvoiceEligibility;
+use App\Services\ElectronicReceiptSummaryService;
 use App\Services\MoneyService;
 use App\Services\SunatSchemaBundle;
 use App\Services\SunatUblInvoiceBuilder;
 use App\Services\SunatXmlSignatureService;
+use App\Services\SyntheticTaxProfileContext;
 use GuzzleHttp\Client;
 use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
@@ -32,6 +35,7 @@ use GuzzleHttp\Middleware;
 use GuzzleHttp\Psr7\Response;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -532,6 +536,159 @@ class ElectronicInvoicingFoundationTest extends TestCase
         $resource = (new ElectronicDocumentResource($document->fresh()))->resolve();
         $this->assertSame('sunat_exception', $resource['status']);
         $this->assertSame('Excepción SOAP de SUNAT; numeración conservada', $resource['status_label']);
+    }
+
+    public function test_synthetic_profile_is_copied_to_document_and_blocks_external_issue_query_and_queued_job(): void
+    {
+        $this->app->detectEnvironment(static fn (): string => 'staging');
+        config(['electronic_invoicing.enabled' => true, 'electronic_invoicing.local_only' => false]);
+        Storage::fake('local');
+        $customer = User::factory()->create(['role' => 'customer', 'is_active' => true]);
+        $order = $this->order($customer, '118.00');
+        $snapshot = [
+            'schema_version' => 1, 'declaration_status' => 'declared', 'eligibility_status' => 'pending_review',
+            'version_id' => 88, 'version' => 1, 'action' => 'declared', 'regime_code' => 'rmt',
+            'profile_context' => 'synthetic_qa',
+            'profile_context_label' => 'ESCENARIO SINTÉTICO QA — NO ES DECLARACIÓN TRIBUTARIA REAL',
+            'effective_from' => '2026-12-09', 'operation_date' => '2026-12-09', 'timezone' => 'America/Lima',
+        ];
+        $order->update(['tax_profile_snapshot' => $snapshot, 'requested_receipt_type' => 'factura']);
+        $billing = User::factory()->create(['role' => 'billing', 'is_active' => true]);
+        Sanctum::actingAs($billing);
+
+        $prepared = $this->postJson('/api/v1/billing/orders/'.$order->id.'/electronic-documents', ['preparation_key' => (string) Str::uuid()])
+            ->assertCreated()
+            ->assertJsonPath('data.amounts.tax_profile_snapshot.profile_context', 'synthetic_qa')
+            ->assertJsonPath('data.amounts.tax_profile_snapshot.profile_context_label', $snapshot['profile_context_label']);
+        $documentId = (int) $prepared->json('data.id');
+        $document = ElectronicDocument::query()->findOrFail($documentId);
+        $this->assertSame($snapshot, $document->amounts_snapshot['tax_profile_snapshot']);
+
+        $this->postJson('/api/v1/billing/electronic-documents/'.$documentId.'/issue', ['version' => 1])
+            ->assertStatus(409)->assertJsonPath('message', 'Los documentos con perfil synthetic_qa no pueden transportarse, consultarse ni incluirse en resúmenes externos.');
+        $this->assertDatabaseHas('electronic_documents', ['id' => $documentId, 'status' => 'draft', 'series' => null, 'document_number' => null]);
+        $this->assertDatabaseCount('electronic_document_attempts', 0);
+        $this->assertDatabaseCount('electronic_document_outbox', 0);
+        $this->assertDatabaseCount('electronic_document_series', 0);
+
+        $queryDocument = ElectronicDocument::query()->create([
+            'order_id' => $order->id, 'draft_reference' => (string) Str::uuid(), 'preparation_key' => (string) Str::uuid(),
+            'document_type' => 'factura', 'status' => 'uncertain', 'environment' => 'testing', 'connection_type' => 'direct_sunat',
+            'seller_snapshot' => ['tax_id_number' => '20123456789'], 'recipient_snapshot' => [], 'lines_snapshot' => [],
+            'amounts_snapshot' => ['tax_profile_snapshot' => $snapshot], 'currency' => 'PEN', 'version' => 1, 'prepared_at' => now(),
+        ]);
+        ElectronicDocumentAttempt::query()->create([
+            'electronic_document_id' => $queryDocument->id, 'initiated_by' => $billing->id, 'attempt_number' => 1,
+            'connection_type' => 'direct_sunat', 'environment' => 'testing', 'idempotency_key' => (string) Str::uuid(),
+            'payload_hash' => str_repeat('a', 64), 'request_snapshot' => [], 'status' => 'uncertain', 'started_at' => now(),
+        ]);
+        $gateway = \Mockery::mock(ElectronicInvoiceGateway::class);
+        $gateway->shouldNotReceive('query');
+        $this->app->instance(ElectronicInvoiceGateway::class, $gateway);
+        $this->postJson('/api/v1/billing/electronic-documents/'.$queryDocument->id.'/query', [])->assertStatus(409);
+
+        $queued = ElectronicDocument::query()->create([
+            'order_id' => $order->id, 'draft_reference' => (string) Str::uuid(), 'preparation_key' => (string) Str::uuid(),
+            'document_type' => 'factura', 'status' => 'queued', 'environment' => 'testing', 'connection_type' => 'direct_sunat',
+            'seller_snapshot' => ['tax_id_number' => '20123456789'], 'recipient_snapshot' => [], 'lines_snapshot' => [],
+            'amounts_snapshot' => ['tax_profile_snapshot' => $snapshot], 'currency' => 'PEN', 'version' => 1, 'prepared_at' => now(),
+        ]);
+        $queuedAttempt = ElectronicDocumentAttempt::query()->create([
+            'electronic_document_id' => $queued->id, 'initiated_by' => $billing->id, 'attempt_number' => 1,
+            'connection_type' => 'direct_sunat', 'environment' => 'testing', 'idempotency_key' => (string) Str::uuid(),
+            'payload_hash' => str_repeat('b', 64), 'request_snapshot' => [], 'status' => 'queued', 'started_at' => now(),
+        ]);
+        ElectronicDocumentOutbox::query()->create(['electronic_document_attempt_id' => $queuedAttempt->id]);
+        Queue::fake();
+        $this->assertSame(0, app(ElectronicDocumentJobOutboxPublisher::class)->publishPendingForDocument($queued->id));
+        $this->assertDatabaseHas('electronic_documents', ['id' => $queued->id, 'status' => 'transmission_blocked', 'result_code' => 'SYNTHETIC_QA_EXTERNAL_TRANSPORT_BLOCKED']);
+        $this->assertDatabaseHas('electronic_document_attempts', ['id' => $queuedAttempt->id, 'status' => 'failed']);
+        Queue::assertNothingPushed();
+
+        $summary = new ElectronicReceiptSummary(['snapshot' => ['documents' => [[
+            'amounts_snapshot' => ['tax_profile_snapshot' => $snapshot],
+        ]]]]);
+        $this->assertTrue(app(SyntheticTaxProfileContext::class)->summaryContainsSynthetic($summary));
+        $this->expectException(HttpException::class);
+        app(SyntheticTaxProfileContext::class)->assertSummaryExternalUseAllowed($summary);
+    }
+
+    public function test_synthetic_receipt_generation_requires_staging_and_local_only_even_if_local_testing_is_allowed(): void
+    {
+        $this->app->detectEnvironment(static fn (): string => 'testing');
+        config(['electronic_invoicing.local_only' => true]);
+        $order = $this->order(User::factory()->create(['role' => 'customer']), '118.00');
+        $snapshot = ['profile_context' => 'synthetic_qa'];
+        $order->update(['tax_profile_snapshot' => $snapshot]);
+        $document = ElectronicDocument::query()->create([
+            'order_id' => $order->id, 'draft_reference' => (string) Str::uuid(), 'preparation_key' => (string) Str::uuid(),
+            'document_type' => 'boleta', 'status' => 'draft', 'environment' => 'testing', 'connection_type' => 'direct_sunat',
+            'seller_snapshot' => [], 'recipient_snapshot' => [], 'lines_snapshot' => [],
+            'amounts_snapshot' => ['tax_profile_snapshot' => $snapshot], 'currency' => 'PEN', 'version' => 1, 'prepared_at' => now(),
+        ]);
+        try {
+            app(SyntheticTaxProfileContext::class)->assertDocumentLocalGenerationAllowed($document, $order);
+            $this->fail('Local-only in APP_ENV=testing must not authorize a synthetic profile.');
+        } catch (HttpException $exception) {
+            $this->assertSame(409, $exception->getStatusCode());
+        }
+
+        $this->app->detectEnvironment(static fn (): string => 'staging');
+        config(['electronic_invoicing.local_only' => false]);
+        try {
+            app(SyntheticTaxProfileContext::class)->assertDocumentLocalGenerationAllowed($document, $order);
+            $this->fail('Staging without local-only must reject synthetic generation.');
+        } catch (HttpException $exception) {
+            $this->assertSame(409, $exception->getStatusCode());
+        }
+        config(['electronic_invoicing.local_only' => true]);
+        app(SyntheticTaxProfileContext::class)->assertDocumentLocalGenerationAllowed($document, $order);
+    }
+
+    public function test_synthetic_document_cannot_create_any_receipt_summary_attempt_or_outbox(): void
+    {
+        $this->app->detectEnvironment(static fn (): string => 'staging');
+        config(['electronic_invoicing.enabled' => true, 'electronic_invoicing.local_only' => true]);
+        Storage::fake('local');
+        $actor = User::factory()->create(['role' => 'billing', 'is_active' => true]);
+        $order = $this->order(User::factory()->create(['role' => 'customer']), '118.00');
+        $snapshot = [
+            'declaration_status' => 'declared', 'eligibility_status' => 'pending_review', 'regime_code' => 'rmt',
+            'profile_context' => 'synthetic_qa',
+            'profile_context_label' => 'ESCENARIO SINTÉTICO QA — NO ES DECLARACIÓN TRIBUTARIA REAL',
+        ];
+        $order->update(['tax_profile_snapshot' => $snapshot, 'payment_status' => 'approved', 'paid_at' => now()]);
+        $xmlPath = 'electronic-invoices/documents/synthetic-summary.xml';
+        Storage::disk('local')->put($xmlPath, '<xml/>');
+        $document = ElectronicDocument::query()->create([
+            'order_id' => $order->id, 'draft_reference' => (string) Str::uuid(), 'preparation_key' => (string) Str::uuid(),
+            'document_type' => 'boleta', 'status' => 'ready_for_summary', 'environment' => 'testing', 'connection_type' => 'direct_sunat',
+            'seller_snapshot' => ['tax_id_number' => '20123456789'],
+            'recipient_snapshot' => ['document_type' => 'DNI', 'document_number' => '12345678', 'name' => 'Cliente QA'],
+            'lines_snapshot' => ['items' => []], 'amounts_snapshot' => [
+                'total' => '118.00', 'tax_profile_snapshot' => $snapshot, 'tax_snapshot' => ['status' => 'complete', 'missing_fields' => []],
+                'tax_calculation_status' => 'complete', 'missing_fields' => [],
+            ],
+            'currency' => 'PEN', 'version' => 2, 'series' => 'B001', 'document_number' => 1, 'xml_path' => $xmlPath, 'prepared_at' => now(),
+        ]);
+        ElectronicInvoiceSetting::query()->create([
+            'singleton_key' => 'primary', 'environment' => 'testing', 'connection_type' => 'direct_sunat',
+            'certificate_path' => 'synthetic/cert.p12', 'certificate_expires_at' => now()->addDay(),
+        ]);
+        Storage::disk('local')->put('synthetic/cert.p12', 'synthetic-certificate-placeholder');
+        $this->app->instance(SunatSchemaBundle::class, \Mockery::mock(SunatSchemaBundle::class)->shouldReceive('inspect')->andReturn(['available' => true])->getMock());
+        $this->app->instance(ElectronicInvoiceEligibility::class, \Mockery::mock(ElectronicInvoiceEligibility::class)->shouldReceive('reasons')->andReturn([])->getMock());
+
+        try {
+            app(ElectronicReceiptSummaryService::class)->confirm([['id' => $document->id, 'version' => 2]], $actor);
+            $this->fail('Synthetic QA tax snapshots must not be added to local or external receipt summaries.');
+        } catch (HttpException $exception) {
+            $this->assertSame(409, $exception->getStatusCode());
+        }
+        $this->assertDatabaseCount('electronic_receipt_summaries', 0);
+        $this->assertDatabaseCount('electronic_receipt_summary_attempts', 0);
+        $this->assertDatabaseCount('electronic_receipt_summary_outbox', 0);
+        $this->assertDatabaseCount('electronic_document_series', 0);
     }
 
     public function test_admin_configures_operational_mode_but_unsupported_issue_is_controlled_and_does_not_fake_acceptance(): void

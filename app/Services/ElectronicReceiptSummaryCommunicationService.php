@@ -17,11 +17,12 @@ use Illuminate\Support\Facades\Storage;
 /** Persists QA simulation responses idempotently; real summary transport remains unavailable. */
 class ElectronicReceiptSummaryCommunicationService
 {
-    public function __construct(private ElectronicReceiptSummaryTransport $transport, private SunatReceiptSummaryCdrProcessor $cdrProcessor, private ElectronicInvoicingMode $mode) {}
+    public function __construct(private ElectronicReceiptSummaryTransport $transport, private SunatReceiptSummaryCdrProcessor $cdrProcessor, private ElectronicInvoicingMode $mode, private SyntheticTaxProfileContext $syntheticProfiles) {}
 
     /** @param array<string, mixed> $result */
     public function persistSubmission(int $summaryId, int $attemptId, array $result): void
     {
+        $this->syntheticProfiles->assertSummaryExternalUseAllowed(ElectronicReceiptSummary::query()->findOrFail($summaryId));
         if (($result['simulated'] ?? false) !== true) {
             $this->persistExternalResponse($summaryId, $attemptId, $result, true);
 
@@ -86,6 +87,7 @@ class ElectronicReceiptSummaryCommunicationService
 
         $query = DB::transaction(function () use ($summaryId, $actor): ?array {
             [$summary, $attempt] = $this->lockSummaryContext($summaryId);
+            $this->syntheticProfiles->assertSummaryExternalUseAllowed($summary);
             if (! in_array($summary->communication_status, ['ticket_pending', 'uncertain'], true)) {
                 return null;
             }
@@ -134,6 +136,7 @@ class ElectronicReceiptSummaryCommunicationService
     /** Public for deterministic late/duplicate response tests; never accepts unsimulated responses. */
     public function persistQueryResponse(int $summaryId, int $attemptId, array $result): void
     {
+        $this->syntheticProfiles->assertSummaryExternalUseAllowed(ElectronicReceiptSummary::query()->findOrFail($summaryId));
         if (($result['simulated'] ?? false) !== true) {
             $this->persistExternalResponse($summaryId, $attemptId, $result, false);
 
@@ -200,6 +203,7 @@ class ElectronicReceiptSummaryCommunicationService
         if (($result['simulated'] ?? null) !== false || ($result['mode'] ?? null) !== 'sunat_beta') {
             abort(409, 'La respuesta no pertenece al transporte SUNAT Beta.');
         }
+        $this->syntheticProfiles->assertSummaryExternalUseAllowed(ElectronicReceiptSummary::query()->findOrFail($summaryId));
         $type = (string) ($result['type'] ?? 'uncertain');
         $cdr = null;
         if ($type === 'cdr') {

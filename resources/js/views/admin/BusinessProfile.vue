@@ -59,6 +59,7 @@
                         <div class="rounded-xl border p-4" :class="taxProfile.effective_profile ? 'border-amber-200 bg-amber-50' : 'border-slate-200 bg-slate-50'" aria-live="polite">
                             <template v-if="taxProfile.effective_profile">
                                 <p class="font-semibold text-slate-900">{{ regimeLabel(taxProfile.effective_profile.regime_code) }} · declarado desde {{ taxProfile.effective_profile.effective_from }}</p>
+                                <p v-if="taxProfile.effective_profile.profile_context_label" class="mt-1 text-xs font-bold text-amber-800">{{ taxProfile.effective_profile.profile_context_label }}</p>
                                 <p class="mt-1 text-sm font-semibold text-amber-900">Elegibilidad pendiente de revisión contable.</p>
                             </template>
                             <template v-else>
@@ -105,6 +106,15 @@
                                 <p class="mt-1 text-xs text-slate-500">Primera declaración: fecha real indicada por el negocio. Versiones posteriores: hoy o fecha futura, sin retroactividad.</p>
                                 <p v-if="taxProfileFieldError('effective_from')" class="field-error">{{ taxProfileFieldError('effective_from') }}</p>
                             </div>
+                            <div>
+                                <label for="tax-profile-context" class="mb-1.5 block text-sm font-semibold text-slate-700">Contexto del registro</label>
+                                <select id="tax-profile-context" v-model="taxProfileForm.profile_context" class="form-control" :aria-invalid="Boolean(taxProfileFieldError('profile_context'))" :disabled="taxProfileSaving">
+                                    <option value="">Declaración registrada por el negocio</option>
+                                    <option value="synthetic_qa">Escenario sintético de QA</option>
+                                </select>
+                                <p v-if="taxProfileForm.profile_context === 'synthetic_qa'" class="mt-1 rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs font-semibold text-amber-900">{{ syntheticQaLabel }}. Solo se admite en staging con generación local-only activa; no representa un régimen real.</p>
+                                <p v-if="taxProfileFieldError('profile_context')" class="field-error">{{ taxProfileFieldError('profile_context') }}</p>
+                            </div>
                             <div v-if="taxProfile.current_version > 0">
                                 <label for="tax-profile-reason" class="mb-1.5 block text-sm font-semibold text-slate-700">Motivo del cambio</label>
                                 <select id="tax-profile-reason" v-model="taxProfileForm.reason_code" class="form-control" :disabled="taxProfileSaving">
@@ -132,6 +142,7 @@
                                         <span class="w-fit rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700">{{ taxProfileStatusLabel(item.status) }}</span>
                                     </div>
                                     <p class="mt-1 text-sm text-slate-700">Efectiva desde {{ item.effective_from }}<span v-if="item.effective_until"> hasta {{ item.effective_until }}</span> · versión {{ item.version }}</p>
+                                    <p v-if="item.profile_context_label" class="mt-1 text-xs font-bold text-amber-800">{{ item.profile_context_label }}</p>
                                     <p class="mt-1 text-xs text-slate-500">{{ reasonLabel(item.reason_code) }} · Registró {{ item.actor?.name ?? 'Usuario no disponible' }} · {{ formatAuditDate(item.recorded_at) }}</p>
                                     <p v-if="item.eligibility_status === 'pending_review'" class="mt-1 text-xs font-medium text-amber-800">Elegibilidad pendiente de revisión</p>
                                 </li>
@@ -267,7 +278,8 @@ const taxProfileConflict = ref(false);
 const taxProfileFieldErrors = ref({});
 const taxProfile = reactive({ declaration_status: 'unconfigured', eligibility_status: 'not_assessed', effective_profile: null, effective_event: null, upcoming_event: null, current_version: 0, business_timezone: 'UTC', capabilities: {} });
 const taxProfileHistory = reactive({ data: [], current_page: 1, last_page: 1, per_page: 10, total: 0 });
-const taxProfileForm = reactive({ action: 'declared', regime_code: '', effective_from: '', reason_code: 'initial_declaration', expected_version: 0 });
+const syntheticQaLabel = 'ESCENARIO SINTÉTICO QA — NO ES DECLARACIÓN TRIBUTARIA REAL';
+const taxProfileForm = reactive({ action: 'declared', regime_code: '', effective_from: '', reason_code: 'initial_declaration', profile_context: '', expected_version: 0 });
 const taxProfileIdempotencyKey = ref(createIdempotencyKey());
 
 function setPayload(payload) {
@@ -312,6 +324,7 @@ async function loadTaxProfile(page = 1, preserveForm = false) {
             taxProfileForm.regime_code = '';
             taxProfileForm.effective_from = businessToday(taxProfile.business_timezone);
             taxProfileForm.reason_code = taxProfile.current_version === 0 ? 'initial_declaration' : 'regime_change';
+            taxProfileForm.profile_context = '';
             taxProfileForm.expected_version = taxProfile.current_version;
             taxProfileIdempotencyKey.value = createIdempotencyKey();
         }
@@ -372,6 +385,7 @@ async function submitTaxProfileVersion() {
         regime_code: taxProfileForm.action === 'declared' ? taxProfileForm.regime_code : null,
         effective_from: taxProfileForm.effective_from,
         reason_code: taxProfileForm.reason_code,
+        profile_context: taxProfileForm.profile_context || null,
         expected_version: taxProfileForm.expected_version,
         idempotency_key: taxProfileIdempotencyKey.value,
     };
@@ -383,6 +397,7 @@ async function submitTaxProfileVersion() {
         taxProfileForm.regime_code = '';
         taxProfileForm.effective_from = businessToday(taxProfile.business_timezone);
         taxProfileForm.reason_code = 'regime_change';
+        taxProfileForm.profile_context = '';
         taxProfileForm.expected_version = taxProfile.current_version;
         taxProfileIdempotencyKey.value = createIdempotencyKey();
     } catch (error) {

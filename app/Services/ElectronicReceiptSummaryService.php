@@ -22,7 +22,7 @@ use Illuminate\Support\Str;
 /** Freezes one day's selected boletas into an immutable, locally simulated summary. */
 class ElectronicReceiptSummaryService
 {
-    public function __construct(private ElectronicInvoiceEligibility $eligibility, private SunatSchemaBundle $schemas, private ElectronicInvoicingMode $mode) {}
+    public function __construct(private ElectronicInvoiceEligibility $eligibility, private SunatSchemaBundle $schemas, private ElectronicInvoicingMode $mode, private SyntheticTaxProfileContext $syntheticProfiles) {}
 
     /** @param array<int, array{id:int,version:int}> $selection */
     public function confirm(array $selection, User $actor): ElectronicReceiptSummary
@@ -76,6 +76,7 @@ class ElectronicReceiptSummaryService
             $frozen = [];
             foreach ($documents as $id => $document) {
                 $order = $orders->get($document->order_id);
+                $this->syntheticProfiles->assertDocumentExternalUseAllowed($document, $order);
                 abort_if(collect(data_get($document->lines_snapshot, 'items', []))->contains(fn (array $line): bool => ($line['line_type'] ?? 'product') === 'service'), 409, 'Los documentos con líneas de servicio no se pueden incluir ni comunicar mediante resúmenes en esta etapa.');
                 abort_unless($order && $document->document_type === 'boleta' && $order->requested_receipt_type === 'boleta', 409, 'Solo se admiten boletas solicitadas para la venta correspondiente.');
                 abort_unless($document->status === 'ready_for_summary'

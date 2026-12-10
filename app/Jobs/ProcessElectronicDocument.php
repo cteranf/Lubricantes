@@ -6,8 +6,10 @@ use App\Contracts\ElectronicInvoiceGateway;
 use App\Models\ElectronicDocument;
 use App\Models\ElectronicDocumentAttempt;
 use App\Models\ElectronicDocumentEvent;
+use App\Models\Order;
 use App\Services\ElectronicInvoiceEligibility;
 use App\Services\ElectronicInvoicingMode;
+use App\Services\SyntheticTaxProfileContext;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -31,6 +33,25 @@ class ProcessElectronicDocument implements ShouldQueue
             $attempt = ElectronicDocumentAttempt::query()->whereKey($this->attemptId)->lockForUpdate()->first();
             if (! $document || ! $attempt || (int) $attempt->electronic_document_id !== (int) $document->id
                 || $document->status !== 'queued' || $attempt->status !== 'queued') {
+                return false;
+            }
+            $order = Order::query()->find($document->order_id);
+            if (app(SyntheticTaxProfileContext::class)->isSyntheticDocument($document, $order)) {
+                $document->status = 'transmission_blocked';
+                $document->result_code = 'SYNTHETIC_QA_EXTERNAL_TRANSPORT_BLOCKED';
+                $document->result_message = 'El snapshot synthetic_qa bloqueó el trabajo antes de invocar cualquier transporte fiscal.';
+                $document->save();
+                $attempt->status = 'failed';
+                $attempt->response_code = 'synthetic_qa_external_transport_blocked';
+                $attempt->safe_observations = 'Trabajo detenido antes de invocar el gateway; los documentos sintéticos son exclusivamente locales.';
+                $attempt->completed_at = now();
+                $attempt->save();
+                ElectronicDocumentEvent::query()->create([
+                    'electronic_document_id' => $document->id, 'actor_id' => null, 'event_type' => 'synthetic_qa_transport_blocked',
+                    'version_from' => $document->version, 'version_to' => $document->version,
+                    'changed_fields' => ['status', 'result_code'], 'created_at' => now(),
+                ]);
+
                 return false;
             }
             if (app(ElectronicInvoicingMode::class)->blocksExternalTransport()) {

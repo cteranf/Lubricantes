@@ -82,8 +82,15 @@ class BusinessTaxProfileService
             'regime_code' => $input['regime_code'] ?? null,
             'effective_from' => $effectiveDate->toDateString(),
             'reason_code' => $input['reason_code'],
+            'profile_context' => $input['profile_context'] ?? null,
             'expected_version' => (int) $input['expected_version'],
         ];
+        if ($canonical['profile_context'] === SyntheticTaxProfileContext::CONTEXT) {
+            app(SyntheticTaxProfileContext::class)->assertRegistrationAllowed();
+        }
+        $canonical['profile_context_label'] = $canonical['profile_context'] === SyntheticTaxProfileContext::CONTEXT
+            ? SyntheticTaxProfileContext::LABEL
+            : null;
         $requestHash = hash('sha256', json_encode($canonical, JSON_THROW_ON_ERROR));
         $connection = DB::connection((new BusinessTaxProfileControl)->getConnectionName());
 
@@ -129,6 +136,8 @@ class BusinessTaxProfileService
                 'regime_code' => $canonical['action'] === 'declared' ? $canonical['regime_code'] : null,
                 'effective_from' => $canonical['effective_from'],
                 'reason_code' => $canonical['reason_code'],
+                'profile_context' => $canonical['profile_context'],
+                'profile_context_label' => $canonical['profile_context_label'],
                 'idempotency_key' => $input['idempotency_key'],
                 'request_hash' => $requestHash,
                 'actor_id' => $actor->id,
@@ -150,6 +159,8 @@ class BusinessTaxProfileService
                     'regime_code' => $version->regime_code,
                     'effective_from' => $version->effective_from->format('Y-m-d'),
                     'reason_code' => $version->reason_code,
+                    'context' => $version->profile_context,
+                    'context_label' => $version->profile_context_label,
                 ],
             );
 
@@ -183,6 +194,8 @@ class BusinessTaxProfileService
             'effective_from' => $version->effective_from->format('Y-m-d'),
             'effective_until' => $nextDate ? CarbonImmutable::parse($nextDate)->subDay()->toDateString() : null,
             'reason_code' => $version->reason_code,
+            'profile_context' => $version->profile_context,
+            'profile_context_label' => $version->profile_context_label,
             'recorded_at' => $version->recorded_at?->toISOString(),
             'actor' => $version->relationLoaded('actor') && $version->actor ? ['id' => (int) $version->actor->id, 'name' => $version->actor->name] : null,
             'status' => $sameDateNewer || $ended ? 'superseded' : ($version->effective_from->toDateString() > $today ? 'scheduled' : ($version->action === 'withdrawn' ? 'withdrawn' : 'effective')),

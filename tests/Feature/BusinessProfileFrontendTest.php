@@ -61,6 +61,8 @@ class BusinessProfileFrontendTest extends TestCase
         $this->assertStringContainsString('Recargar versión vigente', $view);
         $this->assertStringContainsString('expected_version', $view);
         $this->assertStringContainsString('idempotency_key', $view);
+        $this->assertStringContainsString('profile_context', $view);
+        $this->assertStringContainsString('ESCENARIO SINTÉTICO QA — NO ES DECLARACIÓN TRIBUTARIA REAL', $view);
         $this->assertStringContainsString("import { useConfirm } from 'primevue/useconfirm'", $view);
         $this->assertStringContainsString('confirm.require({', $view);
         $this->assertStringContainsString('La versión anterior permanecerá en el historial.', $view);

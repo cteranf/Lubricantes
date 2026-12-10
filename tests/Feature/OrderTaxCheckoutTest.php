@@ -71,6 +71,54 @@ class OrderTaxCheckoutTest extends TestCase
         $this->assertSame('236.00', $order->fresh()->total);
     }
 
+    public function test_synthetic_tax_profile_context_is_copied_to_new_orders_only_and_affects_quote_identity(): void
+    {
+        $this->app->detectEnvironment(static fn (): string => 'staging');
+        config(['electronic_invoicing.local_only' => true, 'app.timezone' => 'America/Lima']);
+        $admin = User::factory()->create(['role' => 'admin', 'is_active' => true]);
+        Sanctum::actingAs($admin);
+        $profilePayload = [
+            'action' => 'declared', 'regime_code' => 'rmt', 'effective_from' => now('America/Lima')->toDateString(),
+            'reason_code' => 'initial_declaration', 'profile_context' => 'synthetic_qa', 'expected_version' => 0,
+            'idempotency_key' => (string) Str::uuid(),
+        ];
+        $this->postJson('/api/v1/admin/business-tax-profile/versions', $profilePayload)->assertCreated()
+            ->assertJsonPath('data.version.profile_context_label', 'ESCENARIO SINTÉTICO QA — NO ES DECLARACIÓN TRIBUTARIA REAL');
+
+        $customer = User::factory()->create(['role' => 'customer', 'is_active' => true]);
+        Sanctum::actingAs($customer);
+        $product = $this->product('Producto de prueba fiscal QA', 'SYNTHETIC-TAX-QA-1', '118.00', '10');
+        app(InventoryService::class)->initializeProduct($product, 5, app(InventoryService::class)->defaultWarehouse());
+        $branch = $this->branch();
+        $input = ['items' => [['product_id' => $product->id, 'quantity' => 1]], 'shipping_amount' => '0.00'];
+        $quote = $this->postJson('/api/v1/cart', $input)->assertOk();
+        $payload = [
+            'checkout_token' => (string) Str::uuid(), 'delivery_type' => 'pickup', 'pickup_branch_id' => $branch->id,
+            'payment_method' => 'transferencia', 'expected_total' => '118.00', 'tax_quote_token' => $quote->json('tax_quote_token'),
+            'items' => [['product_id' => $product->id, 'quantity' => 1]],
+        ];
+        $first = $this->postJson('/api/v1/orders', $payload)->assertCreated();
+        $firstOrder = Order::query()->findOrFail($first->json('id'));
+        $historicalSnapshot = $firstOrder->tax_profile_snapshot;
+        $this->assertSame('synthetic_qa', $historicalSnapshot['profile_context']);
+        $this->assertSame('ESCENARIO SINTÉTICO QA — NO ES DECLARACIÓN TRIBUTARIA REAL', $historicalSnapshot['profile_context_label']);
+        $this->assertSame('pending_review', $historicalSnapshot['eligibility_status']);
+
+        Sanctum::actingAs($admin);
+        $this->postJson('/api/v1/admin/business-tax-profile/versions', array_replace($profilePayload, [
+            'regime_code' => 'general', 'reason_code' => 'regime_change', 'profile_context' => null,
+            'expected_version' => 1, 'idempotency_key' => (string) Str::uuid(),
+        ]))->assertCreated();
+        Sanctum::actingAs($customer);
+        $secondQuote = $this->postJson('/api/v1/cart', $input)->assertOk();
+        $payload['checkout_token'] = (string) Str::uuid();
+        $payload['tax_quote_token'] = $secondQuote->json('tax_quote_token');
+        $second = $this->postJson('/api/v1/orders', $payload)->assertCreated();
+
+        $this->assertNull(Order::query()->findOrFail($second->json('id'))->tax_profile_snapshot['profile_context']);
+        $this->assertSame($historicalSnapshot, $firstOrder->fresh()->tax_profile_snapshot);
+    }
+
     public function test_order_creation_without_tax_configuration_keeps_checkout_and_marks_tax_pending(): void
     {
         $customer = User::factory()->create(['role' => 'customer', 'is_active' => true]);

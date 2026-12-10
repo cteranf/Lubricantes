@@ -109,6 +109,8 @@ class CartController extends Controller
                 'product_id' => $item['product_id'] ?? null, 'service_id' => $item['service_id'] ?? null, 'quantity' => $item['quantity'],
                 'regular_price' => $item['regular_price'], 'price' => $item['price'],
                 'subtotal' => $item['subtotal'], 'tax_affectation' => $item['tax_affectation'],
+                'service_unit_code' => $item['service']->unit_code ?? null,
+                'service_quantity_nature' => $item['service']->quantity_nature ?? null,
             ], $taxItems),
             'shipping_amount' => $this->money->fromMinor($shippingMinor),
             'tax_snapshot' => $taxSnapshot,

@@ -38,6 +38,8 @@ class OrderTaxProfileSnapshotService
             'action' => $snapshot['action'],
             'regime_code' => $snapshot['regime_code'],
             'effective_from' => $snapshot['effective_from'],
+            'profile_context' => $snapshot['profile_context'] ?? null,
+            'profile_context_label' => $snapshot['profile_context_label'] ?? null,
         ];
     }
 
@@ -69,6 +71,8 @@ class OrderTaxProfileSnapshotService
             'action' => $version?->action,
             'regime_code' => $declared ? $version->regime_code : null,
             'effective_from' => $version?->effective_from?->format('Y-m-d'),
+            'profile_context' => $version?->profile_context,
+            'profile_context_label' => $version?->profile_context_label,
             'operation_at' => $operationAtLocal->format('Y-m-d\TH:i:s.uP'),
             'operation_date' => $operationAtLocal->toDateString(),
             'timezone' => $timezone,

@@ -30,6 +30,7 @@ class SunatBetaElectronicReceiptSummaryTransport implements ElectronicReceiptSum
 
     public function sendSummary(ElectronicReceiptSummary $summary, string $zipBytes, ?callable $onTransmissionStart = null): array
     {
+        app(SyntheticTaxProfileContext::class)->assertSummaryExternalUseAllowed($summary);
         abort_if(app(ElectronicInvoicingMode::class)->blocksExternalTransport(), 409, 'El modo local-only bloquea el transporte fiscal externo.');
         $settings = $this->assertEnabled($summary);
         $payload = $this->validateStoredPackage($summary, $zipBytes, $settings);
@@ -69,6 +70,7 @@ class SunatBetaElectronicReceiptSummaryTransport implements ElectronicReceiptSum
         abort_unless($queryNumber > 0 && preg_match('/\A[0-9A-Za-z._-]{1,120}\z/D', $identifier) === 1, 409, 'No hay un ticket externo válido para consultar.');
         $attempt = ElectronicReceiptSummaryAttempt::query()->with('summary')->where('external_ticket', $identifier)->first();
         abort_unless($attempt?->summary !== null && $attempt->summary->environment === 'testing', 404, 'El ticket externo no corresponde a un resumen Beta persistido.');
+        app(SyntheticTaxProfileContext::class)->assertSummaryExternalUseAllowed($attempt->summary);
         abort_unless(hash_equals((string) $attempt->summary->external_ticket, $identifier), 409, 'El ticket del intento no coincide con el ticket externo del resumen.');
         $settings = $this->assertEnabled($attempt->summary);
         $response = $this->request($settings, 'getStatus', ['ticket' => $identifier]);

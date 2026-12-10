@@ -19,12 +19,13 @@ use Illuminate\Support\Str;
 
 class ElectronicDocumentEmissionService
 {
-    public function __construct(private ElectronicInvoiceEligibility $eligibility, private ElectronicDocumentSeriesAllocator $seriesAllocator, private SunatSchemaBundle $schemas, private ElectronicInvoicingMode $mode) {}
+    public function __construct(private ElectronicInvoiceEligibility $eligibility, private ElectronicDocumentSeriesAllocator $seriesAllocator, private SunatSchemaBundle $schemas, private ElectronicInvoicingMode $mode, private SyntheticTaxProfileContext $syntheticProfiles) {}
 
     public function confirm(ElectronicDocument $candidate, User $actor, int $expectedVersion): ElectronicDocument
     {
         abort_unless((bool) config('electronic_invoicing.enabled'), 409, 'La facturación electrónica no está habilitada comercialmente.');
         abort_if($this->mode->blocksExternalTransport(), 409, 'El modo local-only está activo; no se crean intentos ni envíos fiscales externos.');
+        $this->syntheticProfiles->assertDocumentExternalUseAllowed($candidate, $candidate->order);
         abort_if($candidate->document_type === 'boleta', 409, 'Las boletas se generan localmente y se comunican únicamente mediante resumen diario.');
         abort_if(collect(data_get($candidate->lines_snapshot, 'items', []))->contains(fn (array $line): bool => ($line['line_type'] ?? 'product') === 'service'), 409, 'Los documentos con líneas de servicio solo admiten generación local y nunca pueden encolarse ni transmitirse en esta etapa.');
 
@@ -34,6 +35,7 @@ class ElectronicDocumentEmissionService
             // Serialize every issuance for a sale on the order row, matching draft preparation's lock order.
             $order = Order::query()->whereKey($candidate->order_id)->lockForUpdate()->firstOrFail();
             $document = ElectronicDocument::query()->whereKey($candidate->id)->lockForUpdate()->firstOrFail();
+            $this->syntheticProfiles->assertDocumentExternalUseAllowed($document, $order);
             abort_unless((int) $document->order_id === (int) $order->id, 409, 'El documento ya no corresponde al pedido solicitado.');
             if ($document->status !== 'draft') {
                 return $document->load(['events.actor:id,name', 'attempts']);
@@ -131,6 +133,14 @@ class ElectronicDocumentEmissionService
     public function readiness(ElectronicDocument $candidate): array
     {
         $document = $candidate->loadMissing('order');
+        if ($this->syntheticProfiles->isSyntheticDocument($document, $document->order)
+            && ! ($document->document_type === 'boleta' && $this->syntheticProfiles->allowsDocumentLocalGeneration($document, $document->order))) {
+            $reason = $document->document_type === 'boleta'
+                ? 'synthetic_qa_local_generation_context_required'
+                : 'synthetic_qa_profile_external_transport_blocked';
+
+            return ['ready' => false, 'blocking_reasons' => [$reason]];
+        }
         $reasons = $this->eligibility->reasons($document, $document->order);
         $settings = ElectronicInvoiceSetting::query()->where('singleton_key', 'primary')->first();
         if (($settings?->connection_type ?? 'direct_sunat') !== 'direct_sunat') {
@@ -171,6 +181,7 @@ class ElectronicDocumentEmissionService
     public function query(ElectronicDocument $candidate, User $actor): ElectronicDocument
     {
         abort_if($this->mode->blocksExternalTransport(), 409, 'El modo local-only bloquea consultas fiscales externas; no se contactó SUNAT.');
+        $this->syntheticProfiles->assertDocumentExternalUseAllowed($candidate, $candidate->order);
         abort_if($candidate->document_type === 'boleta'
             && ! ElectronicInvoiceEligibility::hasCompleteRecipientIdentity($candidate->recipient_snapshot), 409,
             'No se consulta una boleta local sin identificación del receptor mediante el transporte externo.');

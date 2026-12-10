@@ -65,6 +65,12 @@ class AuditSanitizer
         if (array_diff(array_keys($metadata), $allowed) !== []) {
             throw new InvalidArgumentException('La auditoría contiene metadata no permitida.');
         }
+        if ((array_key_exists('context', $metadata) || array_key_exists('context_label', $metadata))
+            && ! (($metadata['context'] ?? null) === null && ($metadata['context_label'] ?? null) === null)
+            && ! (($metadata['context'] ?? null) === 'synthetic_qa'
+                && ($metadata['context_label'] ?? null) === 'ESCENARIO SINTÉTICO QA — NO ES DECLARACIÓN TRIBUTARIA REAL')) {
+            throw new InvalidArgumentException('El contexto y la etiqueta de auditoría deben corresponder.');
+        }
 
         $safe = [];
         foreach ($metadata as $key => $value) {
@@ -129,6 +135,14 @@ class AuditSanitizer
             } elseif ($key === 'reason_code') {
                 if (! is_string($value) || ! in_array($value, ['initial_declaration', 'regime_change', 'correction', 'withdrawal'], true)) {
                     throw new InvalidArgumentException('El motivo de auditoría no es válido.');
+                }
+            } elseif ($key === 'context') {
+                if ($value !== null && $value !== 'synthetic_qa') {
+                    throw new InvalidArgumentException('El contexto tributario de auditoría no es válido.');
+                }
+            } elseif ($key === 'context_label') {
+                if ($value !== null && $value !== 'ESCENARIO SINTÉTICO QA — NO ES DECLARACIÓN TRIBUTARIA REAL') {
+                    throw new InvalidArgumentException('La etiqueta de contexto tributario no es válida.');
                 }
             } elseif ($key === 'review_id') {
                 if (! is_string($value) || preg_match('/\A[1-9][0-9]{0,19}\z/D', $value) !== 1) {

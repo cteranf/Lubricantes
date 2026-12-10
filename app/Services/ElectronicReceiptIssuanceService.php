@@ -23,6 +23,7 @@ class ElectronicReceiptIssuanceService
         private SunatSchemaBundle $schemas,
         private ElectronicServiceUblLocalEligibility $serviceEligibility,
         private ElectronicInvoicingMode $mode,
+        private SyntheticTaxProfileContext $syntheticProfiles,
     ) {}
 
     public function issue(ElectronicDocument $candidate, User $actor, int $expectedVersion): ElectronicDocument
@@ -30,6 +31,7 @@ class ElectronicReceiptIssuanceService
         abort_unless((bool) config('electronic_invoicing.enabled'), 409, 'La facturación electrónica no está habilitada comercialmente.');
         abort_unless($this->mode->allowsLocalGeneration(), 409, 'La generación local de boletas solo está habilitada en QA local o staging local-only.');
         abort_unless($candidate->document_type === 'boleta', 409, 'Esta operación solo genera boletas.');
+        $this->syntheticProfiles->assertDocumentLocalGenerationAllowed($candidate, $candidate->order);
 
         return $this->generate($candidate, $actor, $expectedVersion, false);
     }
@@ -40,6 +42,7 @@ class ElectronicReceiptIssuanceService
         abort_unless($this->mode->allowsLocalGeneration(), 409, 'La generación local solo está habilitada en QA local o staging local-only.');
         abort_unless(in_array($candidate->document_type, ['factura', 'boleta'], true), 409, 'Solo se generan factura o boleta nacional en este recorrido.');
         abort_unless(collect(data_get($candidate->lines_snapshot, 'items', []))->contains(fn (array $line): bool => ($line['line_type'] ?? 'product') === 'service'), 409, 'Esta acción requiere al menos una línea de servicio.');
+        $this->syntheticProfiles->assertDocumentLocalGenerationAllowed($candidate, $candidate->order);
 
         return $this->generate($candidate, $actor, $expectedVersion, true);
     }
@@ -51,6 +54,7 @@ class ElectronicReceiptIssuanceService
             return DB::connection($candidate->getConnectionName())->transaction(function () use ($candidate, $actor, $expectedVersion, $servicesLocally, &$createdFiles): ElectronicDocument {
                 $order = Order::query()->whereKey($candidate->order_id)->lockForUpdate()->firstOrFail();
                 $document = ElectronicDocument::query()->whereKey($candidate->id)->lockForUpdate()->firstOrFail();
+                $this->syntheticProfiles->assertDocumentLocalGenerationAllowed($document, $order);
                 abort_unless((int) $document->order_id === (int) $order->id
                     && ($servicesLocally ? in_array($document->document_type, ['factura', 'boleta'], true) : $document->document_type === 'boleta'),
                     409, 'El documento ya no corresponde al pedido solicitado.');

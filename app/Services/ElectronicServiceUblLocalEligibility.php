@@ -16,6 +16,7 @@ class ElectronicServiceUblLocalEligibility
         private ElectronicDocumentSpotAssessmentService $spotAssessments,
         private MoneyService $money,
         private ElectronicInvoicingMode $mode,
+        private SyntheticTaxProfileContext $syntheticProfiles,
     ) {}
 
     /** @return array<int, string> */
@@ -95,6 +96,9 @@ class ElectronicServiceUblLocalEligibility
         }
         if (! $this->mode->allowsLocalGeneration()) {
             $reasons[] = 'test_environment_only';
+        }
+        if (! $this->syntheticProfiles->allowsDocumentLocalGeneration($document, $order)) {
+            $reasons[] = 'synthetic_qa_local_generation_context_required';
         }
         if (($settings?->environment ?? 'testing') !== 'testing') {
             $reasons[] = 'local_service_generation_testing_configuration_required';

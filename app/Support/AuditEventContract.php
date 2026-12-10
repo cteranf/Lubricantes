@@ -204,7 +204,7 @@ final class AuditEventContract
             self::SYSTEM_COMMAND_COMPLETED => ['command_name'],
             self::PRODUCT_REVIEW_PUBLISHED, self::PRODUCT_REVIEW_REJECTED, self::PRODUCT_REVIEW_HIDDEN, self::PRODUCT_REVIEW_REOPENED => ['review_id', 'from_status', 'to_status'],
             self::PRODUCT_REVIEW_SETTINGS_UPDATED, self::BUSINESS_PROFILE_UPDATED, self::ELECTRONIC_INVOICE_SETTINGS_UPDATED, self::ELECTRONIC_DOCUMENT_PREPARED, self::ELECTRONIC_DOCUMENT_UPDATED => ['changed_fields'],
-            self::BUSINESS_TAX_PROFILE_VERSION_CREATED => ['version', 'event_type', 'regime_code', 'effective_from', 'reason_code'],
+            self::BUSINESS_TAX_PROFILE_VERSION_CREATED => ['version', 'event_type', 'regime_code', 'effective_from', 'reason_code', 'context', 'context_label'],
             self::AUDIT_LOGS_VIEWED => ['scope', 'page', 'per_page'],
             self::AUDIT_LOG_VIEWED => ['scope', 'audit_log_id'],
             default => [],
