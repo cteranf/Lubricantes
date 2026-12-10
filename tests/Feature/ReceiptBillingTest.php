@@ -103,6 +103,43 @@ class ReceiptBillingTest extends TestCase
         $this->assertSame(1, Order::where('checkout_token', $payload['checkout_token'])->count());
     }
 
+    public function test_boleta_rejects_a_partially_requested_identity_below_the_threshold(): void
+    {
+        $customer = $this->customer();
+        Sanctum::actingAs($customer);
+        $options = $this->getJson('/api/v1/checkout/receipt-options')->assertOk()->json('data');
+        $payload = $this->payload($this->product(25), $options, 1);
+        $payload['receipt_request']['identity_type'] = 'DNI';
+        $payload['receipt_request']['recipient_name'] = 'Comprador QA';
+
+        $this->postJson('/api/v1/orders', $payload)->assertUnprocessable()
+            ->assertJsonValidationErrors('receipt_request.identity_number');
+        $this->assertSame(0, Order::count());
+        $this->assertDatabaseCount('inventory_reservations', 0);
+    }
+
+    public function test_boleta_below_threshold_keeps_optional_name_without_creating_document_identity(): void
+    {
+        $customer = $this->customer();
+        Sanctum::actingAs($customer);
+        $options = $this->getJson('/api/v1/checkout/receipt-options')->assertOk()->json('data');
+        $payload = $this->payload($this->product(118), $options, 1);
+        $payload['receipt_request']['recipient_name'] = 'Comprador sin identificación';
+
+        $response = $this->postJson('/api/v1/orders', $payload)->assertCreated()
+            ->assertJsonPath('requested_receipt_type', 'boleta')
+            ->assertJsonPath('requested_identity_required', false)
+            ->assertJsonPath('requested_recipient_name', 'Comprador sin identificación');
+
+        $this->assertDatabaseHas('orders', [
+            'id' => $response->json('id'),
+            'requested_identity_type' => null,
+            'requested_identity_number' => null,
+            'requested_identity_required' => 0,
+            'requested_recipient_name' => 'Comprador sin identificación',
+        ]);
+    }
+
     public function test_boleta_threshold_uses_the_server_recalculated_total_including_shipping(): void
     {
         $customer = $this->customer();

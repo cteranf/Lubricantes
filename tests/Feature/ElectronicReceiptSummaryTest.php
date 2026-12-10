@@ -254,13 +254,195 @@ class ElectronicReceiptSummaryTest extends TestCase
         Sanctum::actingAs($actor);
 
         $this->postJson('/api/v1/billing/electronic-documents/'.$document->id.'/issue', ['version' => 1])
-            ->assertStatus(409)->assertJsonPath('message', 'La boleta requiere revisión antes de generar el documento: receipt_recipient_identity_type_unsupported.');
+            ->assertStatus(409)->assertJsonPath('message', 'Faltan o requieren revisión los datos del receptor: receipt_recipient_identity_type_unsupported.');
 
         $issuer = data_get($document->seller_snapshot, 'tax_id_number');
         $this->assertDatabaseHas('electronic_documents', ['id' => $document->id, 'status' => 'draft', 'series' => null, 'document_number' => null]);
         $this->assertSame(0, DB::table('electronic_document_series')->where('issuer_tax_id', $issuer)->count());
         $this->assertDatabaseCount('electronic_receipt_summaries', 0);
         $this->assertDatabaseCount('electronic_receipt_summary_attempts', 0);
+    }
+
+    public function test_boleta_without_optional_identity_keeps_the_name_and_generates_schema_valid_local_ubl(): void
+    {
+        $actor = User::factory()->create(['role' => 'billing', 'is_active' => true]);
+        $document = $this->eligibleReceipt();
+        $document->recipient_snapshot = [
+            ...$document->recipient_snapshot,
+            'document_type' => null,
+            'document_number' => null,
+            'name' => 'Comprador sin identificación',
+            'identity_required' => false,
+        ];
+        // Reproduce a draft made by the former name-implies-identity rule.
+        $amounts = $document->amounts_snapshot;
+        $amounts['missing_fields'] = ['recipient.document_type', 'recipient.document_number'];
+        $document->amounts_snapshot = $amounts;
+        $document->save();
+        Sanctum::actingAs($actor);
+
+        $readiness = $this->getJson('/api/v1/billing/electronic-documents/'.$document->id.'/readiness')->assertOk();
+        $this->assertTrue($readiness->json('data.ready'), json_encode($readiness->json('data.blocking_reasons')));
+        $this->assertNotContains('tax_snapshot_incomplete', $readiness->json('data.blocking_reasons'));
+        $this->assertNotContains('receipt_recipient_identity_required', $readiness->json('data.blocking_reasons'));
+        $this->assertNotContains('receipt_recipient_identity_type_unsupported', $readiness->json('data.blocking_reasons'));
+
+        $response = $this->postJson('/api/v1/billing/electronic-documents/'.$document->id.'/issue', ['version' => 1])
+            ->assertAccepted()->assertJsonPath('data.status', 'ready_for_summary')
+            ->assertJsonPath('data.recipient.name', 'Comprador sin identificación')
+            ->assertJsonPath('data.recipient.document_type', null)
+            ->assertJsonPath('data.recipient.document_number', null);
+        $issued = $document->fresh();
+        $xml = Storage::disk('local')->get($issued->xml_path);
+        $dom = new \DOMDocument;
+        $dom->resolveExternals = false;
+        $dom->substituteEntities = false;
+        $this->assertTrue($dom->loadXML($xml, LIBXML_NONET));
+        $xpath = new \DOMXPath($dom);
+        $xpath->registerNamespace('inv', 'urn:oasis:names:specification:ubl:schema:xsd:Invoice-2');
+        $xpath->registerNamespace('cbc', 'urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2');
+        $xpath->registerNamespace('cac', 'urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2');
+        $this->assertSame(0.0, $xpath->evaluate('count(/inv:Invoice/cac:AccountingCustomerParty/cac:Party/cac:PartyIdentification)'));
+        $this->assertSame('Comprador sin identificación', $xpath->evaluate('string(/inv:Invoice/cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName)'));
+        $this->assertTrue(app(SunatSchemaBundle::class)->validate($dom), 'The generated no-identity UBL must pass the configured local schema bundle.');
+        $this->assertSame(1, (int) DB::table('electronic_document_series')->where('document_type', 'boleta')->value('next_number') - 1);
+    }
+
+    public function test_no_identity_boleta_stays_local_and_is_rejected_from_beta_summary_send_and_query(): void
+    {
+        Sanctum::actingAs($actor = User::factory()->create(['role' => 'billing', 'is_active' => true]));
+        config(['electronic_invoicing.receipt_beta.enabled' => true]);
+
+        $betaCandidate = $this->withoutIdentity($this->eligibleReceipt());
+        $betaDocument = $this->issueReceipt($betaCandidate, $actor);
+        $this->postJson('/api/v1/billing/receipt-summaries', [
+            'documents' => [['id' => $betaDocument->id, 'version' => $betaDocument->version]],
+        ])->assertStatus(409)->assertJsonPath('message', 'Las boletas sin identificación del receptor solo pueden prepararse localmente; no se incluyen en resúmenes Beta.');
+        $this->assertDatabaseCount('electronic_receipt_summaries', 0);
+        $this->assertDatabaseCount('electronic_receipt_summary_attempts', 0);
+        $this->assertDatabaseCount('electronic_receipt_summary_outbox', 0);
+
+        // A no-ID document remains usable by the explicitly local simulation even if the Beta switch is on.
+        config(['electronic_invoicing.local_only' => true]);
+        $localCandidate = $this->withoutIdentity($this->eligibleReceipt());
+        $localDocument = $this->issueReceipt($localCandidate, $actor);
+        $localResponse = $this->postJson('/api/v1/billing/receipt-summaries', [
+            'documents' => [['id' => $localDocument->id, 'version' => $localDocument->version]],
+        ])->assertAccepted()->assertJsonPath('data.communication_mode', 'local_simulation');
+        $localSummary = ElectronicReceiptSummary::query()->findOrFail($localResponse->json('data.id'));
+        $localAttempt = $localSummary->attempts()->firstOrFail();
+        $this->assertSame('local_simulation', data_get($localSummary->snapshot, 'communication_mode'));
+
+        // Simulate a previously queued/corrupted Beta selection. The worker must stop it before signing or transport.
+        config(['electronic_invoicing.local_only' => false]);
+        $snapshot = $localSummary->snapshot;
+        $snapshot['communication_mode'] = 'sunat_beta';
+        $localSummary->forceFill(['snapshot' => $snapshot, 'status' => 'queued'])->save();
+        $localAttempt->forceFill(['status' => 'queued'])->save();
+        $localDocument->forceFill(['status' => 'ready_for_summary'])->save();
+        app(ProcessElectronicReceiptSummary::class, ['summaryId' => $localSummary->id, 'attemptId' => $localAttempt->id])
+            ->handle(app(SunatUblReceiptSummaryBuilder::class), app(SunatXmlSignatureService::class), app(SunatSchemaBundle::class));
+        $this->assertSame('beta_not_sent', $localSummary->fresh()->status);
+        $this->assertSame('not_sent', $localSummary->fresh()->communication_status);
+        $this->assertNull($localSummary->fresh()->external_ticket);
+        $this->assertSame('beta_preflight_failed', $localSummary->fresh()->result_code);
+        Http::assertNothingSent();
+
+        // A legacy persisted Beta ticket cannot be queried for a summary whose frozen contents lack identity.
+        config(['electronic_invoicing.local_only' => true]);
+        $queryCandidate = $this->withoutIdentity($this->eligibleReceipt());
+        $queryDocument = $this->issueReceipt($queryCandidate, $actor);
+        $queryResponse = $this->postJson('/api/v1/billing/receipt-summaries', [
+            'documents' => [['id' => $queryDocument->id, 'version' => $queryDocument->version]],
+        ])->assertAccepted();
+        config(['electronic_invoicing.local_only' => false]);
+        $querySummary = ElectronicReceiptSummary::query()->findOrFail($queryResponse->json('data.id'));
+        $queryAttempt = $querySummary->attempts()->firstOrFail();
+        $snapshot = $querySummary->snapshot;
+        $snapshot['communication_mode'] = 'sunat_beta';
+        $snapshot['documents'][0]['recipient_snapshot'] = $queryDocument->recipient_snapshot;
+        $querySummary->forceFill([
+            'snapshot' => $snapshot, 'status' => 'beta_processing_pending', 'communication_status' => 'ticket_pending',
+            'external_ticket' => 'synthetic-no-id-ticket', 'local_simulation_id' => null,
+        ])->save();
+        $queryAttempt->forceFill([
+            'status' => 'beta_processing_pending', 'communication_status' => 'ticket_pending',
+            'external_ticket' => 'synthetic-no-id-ticket', 'local_simulation_id' => null,
+        ])->save();
+        try {
+            app(ElectronicReceiptSummaryCommunicationService::class)->query((int) $querySummary->id, $actor);
+            $this->fail('A Beta ticket for a no-identity local receipt must not be queried.');
+        } catch (HttpException $exception) {
+            $this->assertSame(409, $exception->getStatusCode());
+        }
+        $this->assertSame(0, (int) $queryAttempt->fresh()->query_count);
+        Http::assertNothingSent();
+    }
+
+    private function withoutIdentity(ElectronicDocument $document): ElectronicDocument
+    {
+        $recipient = $document->recipient_snapshot;
+        $recipient['document_type'] = null;
+        $recipient['document_number'] = null;
+        $recipient['name'] = 'Comprador QA sin identificación';
+        $recipient['identity_required'] = false;
+        $document->recipient_snapshot = $recipient;
+        $document->save();
+
+        return $document->fresh();
+    }
+
+    public function test_boleta_rejects_partial_or_required_missing_identity_before_numbering(): void
+    {
+        $actor = User::factory()->create(['role' => 'billing', 'is_active' => true]);
+        Sanctum::actingAs($actor);
+
+        $partial = $this->eligibleReceipt();
+        $partialRecipient = $partial->recipient_snapshot;
+        $partialRecipient['document_type'] = null;
+        $partialRecipient['document_number'] = '12345678';
+        $partialRecipient['name'] = 'Comprador QA';
+        $partialRecipient['identity_required'] = false;
+        $partial->recipient_snapshot = $partialRecipient;
+        $partial->save();
+        $this->postJson('/api/v1/billing/electronic-documents/'.$partial->id.'/issue', ['version' => 1])
+            ->assertStatus(409)->assertJsonPath('message', 'Faltan o requieren revisión los datos del receptor: receipt_recipient_identity_incomplete.');
+        $this->assertDraftUnnumbered($partial);
+
+        $required = $this->eligibleReceipt();
+        $requiredRecipient = $required->recipient_snapshot;
+        $requiredRecipient['document_type'] = null;
+        $requiredRecipient['document_number'] = null;
+        $requiredRecipient['name'] = 'Comprador QA';
+        $requiredRecipient['identity_required'] = true;
+        $required->recipient_snapshot = $requiredRecipient;
+        $required->save();
+        $this->postJson('/api/v1/billing/electronic-documents/'.$required->id.'/issue', ['version' => 1])
+            ->assertStatus(409)->assertJsonPath('message', 'Faltan o requieren revisión los datos del receptor: receipt_recipient_identity_required.');
+        $this->assertDraftUnnumbered($required);
+
+        $missingName = $this->eligibleReceipt();
+        $missingNameRecipient = $missingName->recipient_snapshot;
+        $missingNameRecipient['document_type'] = null;
+        $missingNameRecipient['document_number'] = null;
+        $missingNameRecipient['name'] = null;
+        $missingNameRecipient['identity_required'] = false;
+        $missingName->recipient_snapshot = $missingNameRecipient;
+        $missingName->save();
+        $this->postJson('/api/v1/billing/electronic-documents/'.$missingName->id.'/issue', ['version' => 1])
+            ->assertStatus(409)
+            ->assertJsonPath('message', 'Faltan o requieren revisión los datos del receptor: receipt_recipient_snapshot_incomplete.');
+        $this->assertDraftUnnumbered($missingName);
+
+        $taxIncomplete = $this->eligibleReceipt();
+        $taxAmounts = $taxIncomplete->amounts_snapshot;
+        $taxAmounts['tax_snapshot']['missing_fields'] = ['tax.rate'];
+        $taxIncomplete->amounts_snapshot = $taxAmounts;
+        $taxIncomplete->save();
+        $this->postJson('/api/v1/billing/electronic-documents/'.$taxIncomplete->id.'/issue', ['version' => 1])
+            ->assertStatus(409)->assertJsonPath('message', 'El cálculo tributario está incompleto o requiere revisión: tax_snapshot_incomplete.');
+        $this->assertDraftUnnumbered($taxIncomplete);
+        $this->assertSame(0, DB::table('electronic_document_attempts')->count());
     }
 
     public function test_summary_xml_has_official_version_dates_and_is_rejected_when_snapshot_contains_unsupported_data(): void
@@ -964,6 +1146,19 @@ class ElectronicReceiptSummaryTest extends TestCase
     private function issueReceipt(ElectronicDocument $document, User $actor): ElectronicDocument
     {
         return app(ElectronicReceiptIssuanceService::class)->issue($document, $actor, (int) $document->version);
+    }
+
+    private function assertDraftUnnumbered(ElectronicDocument $document): void
+    {
+        $this->assertDatabaseHas('electronic_documents', [
+            'id' => $document->id,
+            'status' => 'draft',
+            'series' => null,
+            'document_number' => null,
+        ]);
+        $issuerTaxId = (string) data_get($document->seller_snapshot, 'tax_id_number');
+        $this->assertSame(0, DB::table('electronic_document_series')->where('issuer_tax_id', $issuerTaxId)->count());
+        $this->assertSame(0, DB::table('electronic_document_attempts')->where('electronic_document_id', $document->id)->count());
     }
 
     private function createAndProcessSummary(ElectronicDocument $document, User $actor): ElectronicReceiptSummary

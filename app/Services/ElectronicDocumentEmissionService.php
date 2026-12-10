@@ -171,6 +171,9 @@ class ElectronicDocumentEmissionService
     public function query(ElectronicDocument $candidate, User $actor): ElectronicDocument
     {
         abort_if($this->mode->blocksExternalTransport(), 409, 'El modo local-only bloquea consultas fiscales externas; no se contactó SUNAT.');
+        abort_if($candidate->document_type === 'boleta'
+            && ! ElectronicInvoiceEligibility::hasCompleteRecipientIdentity($candidate->recipient_snapshot), 409,
+            'No se consulta una boleta local sin identificación del receptor mediante el transporte externo.');
         abort_unless(in_array($candidate->status, ['uncertain', 'submitted'], true), 409, 'Solo se pueden consultar intentos enviados o inciertos.');
         $attempt = $candidate->attempts()->latest('id')->firstOrFail();
         $result = app(ElectronicInvoiceGateway::class)->query($attempt);

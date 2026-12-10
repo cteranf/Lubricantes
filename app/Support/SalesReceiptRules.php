@@ -75,9 +75,12 @@ class SalesReceiptRules
             if (! $billingAddress || mb_strlen($billingAddress) > 255) {
                 throw ValidationException::withMessages(['receipt_request.billing_address' => ['Ingresa la dirección de facturación.']]);
             }
-        } elseif ($identityNumber !== null && $identityNumber !== '') {
-            if (! isset(self::IDENTIFICATION_TYPES[$identityType])) {
+        } elseif (($identityType !== null && $identityType !== '') || ($identityNumber !== null && $identityNumber !== '')) {
+            if (! is_string($identityType) || ! isset(self::IDENTIFICATION_TYPES[$identityType])) {
                 throw ValidationException::withMessages(['receipt_request.identity_type' => ['Selecciona un tipo de identificación admitido.']]);
+            }
+            if ($identityNumber === null || $identityNumber === '') {
+                throw ValidationException::withMessages(['receipt_request.identity_number' => ['Ingresa el número del documento solicitado.']]);
             }
             $valid = match ($identityType) {
                 'DNI' => (bool) preg_match('/\A[0-9]{8}\z/D', $identityNumber),

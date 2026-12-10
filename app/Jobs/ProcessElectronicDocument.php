@@ -6,6 +6,7 @@ use App\Contracts\ElectronicInvoiceGateway;
 use App\Models\ElectronicDocument;
 use App\Models\ElectronicDocumentAttempt;
 use App\Models\ElectronicDocumentEvent;
+use App\Services\ElectronicInvoiceEligibility;
 use App\Services\ElectronicInvoicingMode;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -62,6 +63,25 @@ class ProcessElectronicDocument implements ShouldQueue
                 $attempt->save();
                 ElectronicDocumentEvent::query()->create([
                     'electronic_document_id' => $document->id, 'actor_id' => null, 'event_type' => 'service_transmission_blocked',
+                    'version_from' => $document->version, 'version_to' => $document->version,
+                    'changed_fields' => ['status', 'result_code'], 'created_at' => now(),
+                ]);
+
+                return false;
+            }
+            if ($document->document_type === 'boleta'
+                && ! ElectronicInvoiceEligibility::hasCompleteRecipientIdentity($document->recipient_snapshot)) {
+                $document->status = 'transmission_blocked';
+                $document->result_code = 'NO_IDENTITY_RECEIPT_LOCAL_ONLY';
+                $document->result_message = 'La boleta sin identificación del receptor es solo local y no puede enviarse por el transporte normal.';
+                $document->save();
+                $attempt->status = 'failed';
+                $attempt->response_code = 'receipt_without_identity_local_only';
+                $attempt->safe_observations = 'Trabajo detenido antes de invocar el gateway.';
+                $attempt->completed_at = now();
+                $attempt->save();
+                ElectronicDocumentEvent::query()->create([
+                    'electronic_document_id' => $document->id, 'actor_id' => null, 'event_type' => 'no_identity_receipt_transport_blocked',
                     'version_from' => $document->version, 'version_to' => $document->version,
                     'changed_fields' => ['status', 'result_code'], 'created_at' => now(),
                 ]);

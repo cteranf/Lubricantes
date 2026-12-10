@@ -105,18 +105,20 @@ class SunatUblInvoiceBuilder
 
         $customer = $this->add($doc, $root, self::CAC, 'cac:AccountingCustomerParty');
         $customerParty = $this->add($doc, $customer, self::CAC, 'cac:Party');
-        $customerIdentification = $this->add($doc, $customerParty, self::CAC, 'cac:PartyIdentification');
-        $recipientType = strtoupper((string) data_get($document->recipient_snapshot, 'document_type', '-'));
-        $recipientNumber = (string) data_get($document->recipient_snapshot, 'document_number', '-');
-        $recipientCode = match ($recipientType) {
-            'RUC' => '6', 'DNI' => '1', 'CE', 'CARNET DE EXTRANJERIA' => '4', 'PASAPORTE' => '7', 'OTROS', 'OTHER' => '0', default => '-',
-        };
-        $this->text($doc, $customerIdentification, self::CBC, 'cbc:ID', $recipientNumber !== '' ? $recipientNumber : '-', [
-            'schemeID' => $recipientCode,
-            'schemeName' => 'SUNAT:Identificador de Documento de Identidad',
-            'schemeAgencyName' => 'PE:SUNAT',
-            'schemeURI' => 'urn:pe:gob:sunat:cpe:see:gem:catalogos:catalogo06',
-        ]);
+        $recipientType = strtoupper((string) data_get($document->recipient_snapshot, 'document_type', ''));
+        $recipientNumber = (string) data_get($document->recipient_snapshot, 'document_number', '');
+        if ($recipientType !== '' && $recipientNumber !== '') {
+            $recipientCode = match ($recipientType) {
+                'RUC' => '6', 'DNI' => '1', 'CE', 'CARNET DE EXTRANJERIA' => '4', 'PASAPORTE' => '7', 'OTROS', 'OTHER' => '0', default => '-',
+            };
+            $customerIdentification = $this->add($doc, $customerParty, self::CAC, 'cac:PartyIdentification');
+            $this->text($doc, $customerIdentification, self::CBC, 'cbc:ID', $recipientNumber, [
+                'schemeID' => $recipientCode,
+                'schemeName' => 'SUNAT:Identificador de Documento de Identidad',
+                'schemeAgencyName' => 'PE:SUNAT',
+                'schemeURI' => 'urn:pe:gob:sunat:cpe:see:gem:catalogos:catalogo06',
+            ]);
+        }
         $customerPartyName = $this->add($doc, $customerParty, self::CAC, 'cac:PartyName');
         $recipientName = (string) data_get($document->recipient_snapshot, 'name', '');
         if ($recipientName === '' && $document->document_type === 'boleta') {

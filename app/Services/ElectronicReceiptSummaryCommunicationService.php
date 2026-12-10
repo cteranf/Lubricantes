@@ -98,6 +98,8 @@ class ElectronicReceiptSummaryCommunicationService
                 abort_if($this->mode->blocksExternalTransport(), 409, 'El modo local-only bloquea consultas de tickets externos; no se contactó SUNAT.');
                 abort_unless((bool) config('electronic_invoicing.receipt_beta.enabled'), 409, 'La consulta SUNAT Beta está deshabilitada; el ticket se conserva.');
                 abort_unless($summary->environment === 'testing', 409, 'Solo se consultan tickets Beta de resúmenes de prueba.');
+                abort_if(collect(data_get($summary->snapshot, 'documents', []))->contains(static fn (array $document): bool => ! ElectronicInvoiceEligibility::hasCompleteRecipientIdentity(data_get($document, 'recipient_snapshot'))), 409,
+                    'No se consulta un ticket Beta de un resumen que contiene una boleta local sin identificación.');
                 $mode = 'sunat_beta';
                 $identifier = (string) $summary->external_ticket;
             } else {

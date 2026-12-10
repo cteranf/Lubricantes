@@ -9,6 +9,7 @@ use App\Models\ElectronicReceiptSummary;
 use App\Models\ElectronicReceiptSummaryAttempt;
 use App\Models\ElectronicReceiptSummaryEvent;
 use App\Models\ElectronicReceiptSummaryItem;
+use App\Services\ElectronicInvoiceEligibility;
 use App\Services\ElectronicInvoicingMode;
 use App\Services\ElectronicReceiptSummaryCommunicationService;
 use App\Services\SunatBetaElectronicReceiptSummaryTransport;
@@ -65,6 +66,8 @@ class ProcessElectronicReceiptSummary implements ShouldQueue
                 abort_unless(! app(ElectronicInvoicingMode::class)->blocksExternalTransport()
                     && (bool) config('electronic_invoicing.receipt_beta.enabled') && $summary->environment === 'testing', 409,
                     'SUNAT Beta transport is disabled; preserve the confirmed summary without sending.');
+                abort_if(collect(data_get($summary->snapshot, 'documents', []))->contains(static fn (array $document): bool => ! ElectronicInvoiceEligibility::hasCompleteRecipientIdentity(data_get($document, 'recipient_snapshot'))), 409,
+                    'SUNAT Beta no admite el resumen porque contiene una boleta local sin identificación del receptor.');
             }
             abort_unless(app(ElectronicInvoicingMode::class)->allowsLocalSimulation(), 409,
                 'El procesamiento de resúmenes locales solo está habilitado en QA local o staging local-only.');

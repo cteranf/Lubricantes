@@ -36,6 +36,7 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Laravel\Sanctum\Sanctum;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tests\Support\SyntheticCertificate;
 use Tests\TestCase;
 
@@ -101,6 +102,60 @@ class ElectronicInvoicingFoundationTest extends TestCase
         $this->putJson('/api/v1/billing/electronic-documents/'.$id, ['version' => 1, 'recipient' => ['name' => 'Obsoleto']])->assertStatus(409);
         $this->assertDatabaseHas('orders', ['id' => $order->id, 'total' => '600.00']);
         $this->assertDatabaseHas('order_items', ['order_id' => $order->id, 'price' => '300.00']);
+    }
+
+    public function test_preparing_and_correcting_named_boleta_without_identity_does_not_mark_tax_or_identity_incomplete(): void
+    {
+        BusinessProfile::create([
+            'singleton_key' => 'primary', 'commercial_name' => 'LubriStore QA', 'legal_name' => 'LubriStore QA SAC',
+            'tax_id_type' => 'RUC', 'tax_id_number' => '20123456789', 'country_code' => 'PE',
+            'fiscal_address' => 'Dirección fiscal sintética', 'boleta_enabled' => true,
+        ]);
+        $order = $this->order(User::factory()->create(['role' => 'customer']), '118.00');
+        $lineTax = [
+            'calculation_status' => 'complete', 'tax_affectation' => ['code' => '10'],
+            'base' => '100.00', 'tax' => '18.00', 'missing_fields' => [],
+        ];
+        $order->forceFill([
+            'status' => 'paid', 'payment_status' => 'approved', 'requested_receipt_type' => 'boleta',
+            'requested_identity_type' => null, 'requested_identity_number' => null,
+            'requested_identity_required' => false, 'requested_recipient_name' => 'Comprador sin identificación',
+            'tax_calculation_status' => 'complete', 'tax_calculation_version' => 'peruvian-inclusive-tax-v1',
+            'tax_snapshot' => [
+                'status' => 'complete', 'missing_fields' => [], 'lines' => [$lineTax],
+                'shipping' => ['status' => 'complete', 'gross' => '0.00'],
+                'totals' => ['gross_minor' => '118.00', 'taxable_base_minor' => '100.00', 'exempt_base_minor' => '0.00', 'unaffected_base_minor' => '0.00', 'tax_minor' => '18.00'],
+            ],
+        ])->save();
+        OrderItem::create([
+            'order_id' => $order->id, 'product_id' => null, 'product_name' => 'Producto histórico QA',
+            'quantity' => 1, 'regular_price' => '118.00', 'price' => '118.00', 'subtotal' => '118.00',
+            'tax_snapshot' => $lineTax,
+        ]);
+        Sanctum::actingAs(User::factory()->create(['role' => 'billing', 'is_active' => true]));
+
+        $prepared = $this->postJson('/api/v1/billing/orders/'.$order->id.'/electronic-documents', [
+            'preparation_key' => (string) Str::uuid(),
+        ])->assertCreated()
+            ->assertJsonPath('data.recipient.name', 'Comprador sin identificación')
+            ->assertJsonPath('data.recipient.document_type', null)
+            ->assertJsonPath('data.recipient.document_number', null)
+            ->assertJsonPath('data.amounts.missing_fields', []);
+        $id = $prepared->json('data.id');
+        $this->assertContains('tax_profile_snapshot_missing_legacy', $prepared->json('data.readiness.blocking_reasons'));
+        $this->assertNotContains('tax_snapshot_incomplete', $prepared->json('data.readiness.blocking_reasons'));
+        $this->assertNotContains('receipt_recipient_identity_required', $prepared->json('data.readiness.blocking_reasons'));
+
+        $corrected = $this->putJson('/api/v1/billing/electronic-documents/'.$id, [
+            'version' => 1, 'recipient' => ['name' => 'Nombre conservado al corregir'],
+        ])->assertOk()
+            ->assertJsonPath('data.version', 2)
+            ->assertJsonPath('data.recipient.name', 'Nombre conservado al corregir')
+            ->assertJsonPath('data.amounts.missing_fields', []);
+        $this->assertContains('tax_profile_snapshot_missing_legacy', $corrected->json('data.readiness.blocking_reasons'));
+        $this->assertNotContains('tax_snapshot_incomplete', $corrected->json('data.readiness.blocking_reasons'));
+        $this->assertSame('118.00', $order->fresh()->total);
+        $this->assertDatabaseCount('electronic_document_attempts', 0);
     }
 
     public function test_a_second_draft_for_the_same_order_cannot_be_confirmed_after_an_attempt_exists(): void
@@ -792,6 +847,58 @@ class ElectronicInvoicingFoundationTest extends TestCase
             'id' => $attempt->id, 'status' => 'accepted', 'response_path' => 'electronic-invoices/documents/91/response.xml',
         ]);
         $this->assertSame(1, DB::table('electronic_document_events')->where('electronic_document_id', $document->id)->where('event_type', 'processing_result')->count());
+    }
+
+    public function test_no_identity_boleta_cannot_reach_normal_worker_retry_or_external_query(): void
+    {
+        config(['electronic_invoicing.local_only' => false]);
+        $actor = User::factory()->create(['role' => 'billing', 'is_active' => true]);
+        $order = $this->order(User::factory()->create(['role' => 'customer']), '118.00');
+        $recipientSnapshot = [
+            'document_type' => null, 'document_number' => null,
+            'name' => 'Comprador QA sin identificación', 'identity_required' => false,
+        ];
+        $document = ElectronicDocument::query()->create([
+            'order_id' => $order->id, 'draft_reference' => (string) Str::uuid(), 'preparation_key' => (string) Str::uuid(),
+            'document_type' => 'boleta', 'status' => 'queued', 'environment' => 'testing', 'connection_type' => 'direct_sunat',
+            'seller_snapshot' => [], 'recipient_snapshot' => $recipientSnapshot, 'lines_snapshot' => ['items' => []],
+            'amounts_snapshot' => ['total' => '118.00'], 'currency' => 'PEN', 'tax_calculation_status' => 'complete',
+            'version' => 2, 'prepared_at' => now(), 'series' => 'B001', 'document_number' => 1,
+            'confirmed_by' => $actor->id, 'confirmed_at' => now(),
+        ]);
+        $attempt = ElectronicDocumentAttempt::query()->create([
+            'electronic_document_id' => $document->id, 'initiated_by' => $actor->id, 'attempt_number' => 1,
+            'connection_type' => 'direct_sunat', 'environment' => 'testing', 'idempotency_key' => (string) Str::uuid(),
+            'payload_hash' => str_repeat('c', 64), 'request_snapshot' => ['series' => 'B001', 'number' => 1],
+            'status' => 'queued', 'started_at' => now(),
+        ]);
+        $gateway = \Mockery::mock(ElectronicInvoiceGateway::class);
+        $gateway->shouldNotReceive('send');
+        $gateway->shouldNotReceive('query');
+        app()->instance(ElectronicInvoiceGateway::class, $gateway);
+
+        (new ProcessElectronicDocument($document->id, $attempt->id))->handle($gateway);
+        $this->assertDatabaseHas('electronic_documents', [
+            'id' => $document->id, 'status' => 'transmission_blocked',
+            'result_code' => 'NO_IDENTITY_RECEIPT_LOCAL_ONLY', 'series' => 'B001', 'document_number' => 1,
+        ]);
+        $this->assertDatabaseHas('electronic_document_attempts', [
+            'id' => $attempt->id, 'status' => 'failed', 'response_code' => 'receipt_without_identity_local_only',
+        ]);
+        $this->assertSame($recipientSnapshot, $document->fresh()->recipient_snapshot);
+
+        // Even a legacy uncertain state cannot use the ordinary external status-query gateway.
+        $document->forceFill(['status' => 'uncertain'])->save();
+        $attempt->forceFill(['status' => 'uncertain'])->save();
+        try {
+            app(ElectronicDocumentEmissionService::class)->query($document->fresh(), $actor);
+            $this->fail('A no-identity receipt must not use the ordinary external query route.');
+        } catch (HttpException $exception) {
+            $this->assertSame(409, $exception->getStatusCode());
+        }
+        $this->assertSame('uncertain', $document->fresh()->status);
+        $this->assertSame(1, $document->fresh()->document_number);
+        $this->assertSame($recipientSnapshot, $document->fresh()->recipient_snapshot);
     }
 
     public function test_commit_before_publication_leaves_recoverable_outbox_row(): void

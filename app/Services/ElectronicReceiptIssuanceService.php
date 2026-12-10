@@ -81,9 +81,33 @@ class ElectronicReceiptIssuanceService
                         'blocking_reasons' => $profileBlockers,
                     ], 409));
                 }
-                abort_if($reasons !== [], 409, $servicesLocally
-                    ? 'El documento requiere revisión antes de generar localmente: '.implode(', ', $reasons).'.'
-                    : 'La boleta requiere revisión antes de generar el documento: '.implode(', ', $reasons).'.');
+                if ($reasons !== []) {
+                    $recipientReasons = array_values(array_intersect($reasons, [
+                        'invoice_recipient_ruc_required',
+                        'receipt_recipient_identity_required',
+                        'receipt_recipient_identity_incomplete',
+                        'receipt_recipient_identity_type_unsupported',
+                        'receipt_recipient_snapshot_incomplete',
+                    ]));
+                    $taxReasons = array_values(array_intersect($reasons, [
+                        'tax_snapshot_incomplete',
+                        'shipping_mixed_affectations',
+                        'shipping_treatment_unresolved',
+                    ]));
+                    $otherReasons = array_values(array_diff($reasons, $recipientReasons, $taxReasons));
+                    $messages = [];
+                    if ($taxReasons !== []) {
+                        $messages[] = 'El cálculo tributario está incompleto o requiere revisión: '.implode(', ', $taxReasons).'.';
+                    }
+                    if ($recipientReasons !== []) {
+                        $messages[] = 'Faltan o requieren revisión los datos del receptor: '.implode(', ', $recipientReasons).'.';
+                    }
+                    if ($otherReasons !== []) {
+                        $messages[] = ($servicesLocally ? 'El documento requiere revisión antes de generar localmente: ' : 'La boleta requiere revisión antes de generar el documento: ')
+                            .implode(', ', $otherReasons).'.';
+                    }
+                    abort(409, implode(' ', $messages));
+                }
                 $settings = ElectronicInvoiceSetting::query()->where('singleton_key', 'primary')->lockForUpdate()->first();
                 abort_unless(($settings?->environment ?? 'testing') === 'testing'
                     && ($servicesLocally || ($settings?->connection_type ?? 'direct_sunat') === 'direct_sunat'),

@@ -63,6 +63,7 @@ class ElectronicReceiptSummaryService
             $settings = ElectronicInvoiceSetting::query()->where('singleton_key', 'primary')->lockForUpdate()->first();
             abort_unless(($settings?->environment ?? 'testing') === 'testing', 409, 'La numeración de producción no está habilitada.');
             abort_unless(($settings?->connection_type ?? 'direct_sunat') === 'direct_sunat', 409, 'La comunicación configurada todavía no está disponible.');
+            $betaTransportEnabled = (bool) config('electronic_invoicing.receipt_beta.enabled') && ! $this->mode->blocksExternalTransport();
             abort_unless($settings && filled($settings->certificate_path) && Storage::disk('local')->exists($settings->certificate_path)
                 && $settings->certificate_expires_at?->isFuture() === true, 409, 'Configura un certificado vigente antes de preparar el resumen.');
             abort_unless(class_exists(\ZipArchive::class), 409, 'PHP no tiene habilitada la extensión ZIP requerida.');
@@ -85,6 +86,8 @@ class ElectronicReceiptSummaryService
                 abort_unless((int) $document->version === $versions->get((int) $id), 409, 'Una boleta cambió. Carga la versión vigente antes de confirmar.');
                 $reasons = $this->eligibility->reasons($document, $order);
                 abort_if($reasons !== [], 409, 'La boleta requiere revisión antes de incluirse: '.implode(', ', $reasons).'.');
+                abort_if($betaTransportEnabled && ! ElectronicInvoiceEligibility::hasCompleteRecipientIdentity($document->recipient_snapshot), 409,
+                    'Las boletas sin identificación del receptor solo pueden prepararse localmente; no se incluyen en resúmenes Beta.');
                 $documentIssuer = (string) data_get($document->seller_snapshot, 'tax_id_number');
                 abort_if($issuer !== null && $issuer !== $documentIssuer, 409, 'Un resumen diario solo puede contener documentos del mismo emisor.');
                 $issuer = $documentIssuer;
@@ -119,13 +122,13 @@ class ElectronicReceiptSummaryService
             $batch = ElectronicReceiptSummary::query()->create([
                 'issuer_tax_id' => $issuer, 'environment' => 'testing', 'issue_date' => $date, 'sequence' => $sequence,
                 'document_id' => $documentId, 'status' => 'queued', 'document_count' => count($frozen),
-                'snapshot' => ['documents' => $frozen, 'communication_mode' => config('electronic_invoicing.receipt_beta.enabled') && ! $this->mode->blocksExternalTransport() ? 'sunat_beta' : 'local_simulation', 'source' => 'locked_electronic_document_snapshots'],
+                'snapshot' => ['documents' => $frozen, 'communication_mode' => $betaTransportEnabled ? 'sunat_beta' : 'local_simulation', 'source' => 'locked_electronic_document_snapshots'],
                 'confirmed_by' => $actor->id, 'confirmed_at' => $now,
             ]);
             ElectronicReceiptSummaryEvent::query()->create([
                 'electronic_receipt_summary_id' => $batch->id, 'actor_id' => $actor->id,
-                'event_type' => config('electronic_invoicing.receipt_beta.enabled') && ! $this->mode->blocksExternalTransport() ? 'confirmed_for_sunat_beta' : 'confirmed_for_local_simulation',
-                'details' => ['document_count' => count($frozen), 'environment' => 'testing', 'mode' => config('electronic_invoicing.receipt_beta.enabled') && ! $this->mode->blocksExternalTransport() ? 'sunat_beta' : 'local_simulation'], 'created_at' => $now,
+                'event_type' => $betaTransportEnabled ? 'confirmed_for_sunat_beta' : 'confirmed_for_local_simulation',
+                'details' => ['document_count' => count($frozen), 'environment' => 'testing', 'mode' => $betaTransportEnabled ? 'sunat_beta' : 'local_simulation'], 'created_at' => $now,
             ]);
             foreach ($documents->values() as $index => $document) {
                 ElectronicReceiptSummaryItem::query()->create([
@@ -144,7 +147,7 @@ class ElectronicReceiptSummaryService
                 'electronic_receipt_summary_id' => $batch->id, 'attempt_number' => 1,
                 'idempotency_key' => (string) Str::uuid(),
                 'payload_hash' => hash('sha256', json_encode($frozen, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)),
-                'request_snapshot' => ['document_id' => $documentId, 'document_count' => count($frozen), 'mode' => $this->mode->blocksExternalTransport() ? 'local_simulation' : (config('electronic_invoicing.receipt_beta.enabled') ? 'sunat_beta' : 'local_simulation')],
+                'request_snapshot' => ['document_id' => $documentId, 'document_count' => count($frozen), 'mode' => $betaTransportEnabled ? 'sunat_beta' : 'local_simulation'],
                 'status' => 'queued', 'started_at' => $now,
             ]);
             ElectronicReceiptSummaryOutbox::query()->create(['electronic_receipt_summary_attempt_id' => $attempt->id]);

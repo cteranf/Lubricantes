@@ -36,8 +36,50 @@ class ElectronicInvoiceEligibility
             }
         }
 
-        if ($document->tax_calculation_status !== 'complete' || ($amounts['missing_fields'] ?? []) !== [] || ($tax['status'] ?? null) !== 'complete') {
+        $missingFields = $amounts['missing_fields'] ?? [];
+        $taxMissingFields = array_filter($missingFields, static function (mixed $field): bool {
+            if (! is_string($field)) {
+                return true;
+            }
+            if (str_starts_with($field, 'seller.') || str_starts_with($field, 'recipient.') || $field === 'order.items') {
+                return false;
+            }
+
+            return preg_match('/\\Alines\\.\\d+\\.(?:name|amount)\\z/', $field) !== 1;
+        });
+        if ($document->tax_calculation_status !== 'complete'
+            || ($tax['status'] ?? null) !== 'complete'
+            || ($tax['missing_fields'] ?? []) !== []
+            || $taxMissingFields !== []) {
             $reasons[] = 'tax_snapshot_incomplete';
+        }
+        if (array_filter($missingFields, static fn (mixed $field): bool => is_string($field) && str_starts_with($field, 'seller.')) !== []) {
+            $reasons[] = 'seller_snapshot_incomplete';
+        }
+        if (array_filter($missingFields, static function (mixed $field): bool {
+            return is_string($field) && ($field === 'order.items' || preg_match('/\\Alines\\.\\d+\\.(?:name|amount)\\z/', $field) === 1);
+        }) !== []) {
+            $reasons[] = 'document_lines_snapshot_incomplete';
+        }
+        $recipient = $document->recipient_snapshot ?? [];
+        if (blank($recipient['name'] ?? null)) {
+            $reasons[] = 'receipt_recipient_snapshot_incomplete';
+        }
+        $identityRequired = $document->document_type === 'factura' || (bool) ($recipient['identity_required'] ?? false);
+        $hasRecipientIdentity = filled($recipient['document_type'] ?? null) || filled($recipient['document_number'] ?? null);
+        $recipientMissingFields = array_filter($missingFields, static function (mixed $field) use ($identityRequired, $hasRecipientIdentity): bool {
+            if (! is_string($field) || ! str_starts_with($field, 'recipient.')) {
+                return false;
+            }
+            if (! $identityRequired && ! $hasRecipientIdentity && in_array($field, ['recipient.document_type', 'recipient.document_number'], true)) {
+                // Old drafts marked optional identity fields missing even though the buyer did not request identification.
+                return false;
+            }
+
+            return true;
+        });
+        if ($recipientMissingFields !== []) {
+            $reasons[] = 'receipt_recipient_snapshot_incomplete';
         }
         if (in_array('shipping_mixed_affectations', $tax['missing_fields'] ?? [], true)) {
             $reasons[] = 'shipping_mixed_affectations';
@@ -120,18 +162,18 @@ class ElectronicInvoiceEligibility
             $reasons[] = 'invoice_recipient_ruc_required';
         }
         if ($document->document_type === 'boleta') {
-            $recipient = $document->recipient_snapshot ?? [];
             $identityTypes = ['DNI', 'RUC', 'CARNET DE EXTRANJERIA', 'CE', 'PASAPORTE', 'OTROS', 'OTHER'];
-            $identityProvided = filled($recipient['document_type'] ?? null)
-                || filled($recipient['document_number'] ?? null)
-                || filled($recipient['name'] ?? null);
-            $identityRequired = (bool) ($recipient['identity_required'] ?? false);
-            if ($identityRequired && (! filled($recipient['document_type'] ?? null)
-                || ! filled($recipient['document_number'] ?? null)
+            $identityTypeProvided = filled($recipient['document_type'] ?? null);
+            $identityNumberProvided = filled($recipient['document_number'] ?? null);
+            if ($identityRequired && (! $identityTypeProvided
+                || ! $identityNumberProvided
                 || ! filled($recipient['name'] ?? null))) {
                 $reasons[] = 'receipt_recipient_identity_required';
             }
-            if ($identityProvided && ! in_array(strtoupper((string) ($recipient['document_type'] ?? '')), $identityTypes, true)) {
+            if (! $identityRequired && $hasRecipientIdentity && (! $identityTypeProvided || ! $identityNumberProvided || ! filled($recipient['name'] ?? null))) {
+                $reasons[] = 'receipt_recipient_identity_incomplete';
+            }
+            if ($identityTypeProvided && ! in_array(strtoupper((string) $recipient['document_type']), $identityTypes, true)) {
                 $reasons[] = 'receipt_recipient_identity_type_unsupported';
             }
         }
@@ -157,6 +199,11 @@ class ElectronicInvoiceEligibility
         }
 
         return array_values(array_unique($reasons));
+    }
+
+    public static function hasCompleteRecipientIdentity(?array $recipient): bool
+    {
+        return filled($recipient['document_type'] ?? null) && filled($recipient['document_number'] ?? null);
     }
 
     public function taxProfileReasons(?array $snapshot, string $documentType): array

@@ -274,11 +274,12 @@ class ElectronicDocumentService
                 $missing[] = 'seller.'.$field;
             }
         }
-        $hasRecipientIdentity = filled($recipient['document_type'] ?? null) || filled($recipient['document_number'] ?? null) || filled($recipient['name'] ?? null);
+        // A recipient name is descriptive data, not proof that a document identity was supplied.
+        $hasRecipientIdentity = filled($recipient['document_type'] ?? null) || filled($recipient['document_number'] ?? null);
         $identityRequired = $documentType === 'factura' || (bool) ($recipient['identity_required'] ?? false) || $hasRecipientIdentity;
         foreach ($recipient as $field => $value) {
             if ($field !== 'source' && $field !== 'identity_required' && blank($value)
-                && ($field === 'email' || ($identityRequired && in_array($field, ['document_type', 'document_number', 'name'], true)))) {
+                && ($field === 'email' || $field === 'name' || ($identityRequired && in_array($field, ['document_type', 'document_number'], true)))) {
                 $missing[] = 'recipient.'.$field;
             }
         }
