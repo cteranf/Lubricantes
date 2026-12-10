@@ -16,6 +16,7 @@ La documentación de LubriStore reúne descripción funcional, contratos técnic
 - [Fase 3: facturas y transporte Beta](FACTURACION_ELECTRONICA_FASE_3.md)
 - [Fase 4: boletas y resúmenes locales](FACTURACION_ELECTRONICA_FASE_4_BOLETAS.md)
 - [Fase 5: transporte Beta de resúmenes](FACTURACION_ELECTRONICA_FASE_5_RESUMENES_BETA.md)
+- La vista `Ventas → Facturación` separa **Comprobantes** (cada documento y borrador), **Solicitudes pendientes** (pedidos con solicitud sin documento o con borrador editable) y **Resúmenes diarios** (historial paginado). Los filtros y la página se conservan en la URL; los listados son consultas y no inician procesamiento fiscal.
 - [Generación local-only en QA staging](FACTURACION_ELECTRONICA_QA_LOCAL_ONLY.md): variable, bloqueos de transporte externo y actualización de una QA con edición manual del validador PKCS#12.
 - [Seeder protegido de QA Hostinger](FACTURACION_ELECTRONICA_HOSTINGER_QA_SEEDER.md): comando manual, destino exacto, fixture determinista de producto gravado e inventario y condiciones de conflicto; no forma parte del despliegue.
 - [Auditoría Composer de Fase 3 (JSON)](FACTURACION_ELECTRONICA_FASE_3_COMPOSER_AUDIT.json)

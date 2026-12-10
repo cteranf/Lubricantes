@@ -31,11 +31,13 @@ class ElectronicInvoicingFrontendTest extends TestCase
         $this->assertStringContainsString('connection_available', $settings);
         $this->assertStringContainsString('no implica conexión real', mb_strtolower($settings));
         $this->assertStringContainsString('Solicitud del cliente', $inbox);
-        $this->assertStringContainsString('las boletas se generan localmente; sus resúmenes usan simulación local por defecto', mb_strtolower($inbox));
+        $this->assertStringContainsString('Comprobantes', $inbox);
+        $this->assertStringContainsString('Solicitudes pendientes', $inbox);
+        $this->assertStringContainsString('Resúmenes diarios', $inbox);
         $this->assertStringContainsString("receiptCommunicationMode === 'sunat_beta'", $inbox);
-        $this->assertStringContainsString('una respuesta HTTP o un ticket no significan aceptación', $inbox);
-        $this->assertStringContainsString('summary.external_ticket', $inbox);
-        $this->assertStringContainsString('summary.local_simulation_id', $inbox);
+        $this->assertStringContainsString('Una respuesta HTTP o un ticket no significan aceptación', $inbox);
+        $this->assertStringContainsString('selectedReceiptSummary.external_ticket', $inbox);
+        $this->assertStringContainsString('selectedReceiptSummary.local_simulation_id', $inbox);
         $this->assertStringNotContainsString('Solicitud del cliente · no emitido', $inbox);
         $this->assertStringContainsString('await load(pagination.value.current_page || 1);', $inbox);
         $this->assertStringContainsString('Documento electrónico', $inbox);
@@ -53,7 +55,7 @@ class ElectronicInvoicingFrontendTest extends TestCase
         $this->assertStringContainsString('Consultar estado simulado', $inbox);
         $this->assertStringContainsString('No hay CDR auténtica', $inbox);
         $this->assertStringContainsString('if (receiptLocalOnly.value && summary.communication_mode === \'sunat_beta\') return false;', $inbox);
-        $this->assertStringContainsString('QA local-only: se permite generar y validar localmente', $inbox);
+        $this->assertStringContainsString('QA local-only: generación y resúmenes simulados', $inbox);
         $this->assertStringContainsString('!emissionReadiness?.ready', $inbox);
         $this->assertStringContainsString('/readiness`', $inbox);
         $this->assertStringContainsString('emissionReadiness.value = document?.readiness ?? null', $inbox);
@@ -118,8 +120,8 @@ class ElectronicInvoicingFrontendTest extends TestCase
         $this->assertStringContainsString('draftErrors.value = exception.response?.data?.errors || {}', $inbox);
         $this->assertStringContainsString('daily_summary_selection_required', $inbox);
         $this->assertStringContainsString('official_summary_schema_missing_or_invalid', $inbox);
-        $this->assertStringContainsString('no contacta SUNAT', $inbox);
-        $this->assertMatchesRegularExpression('/no contacta SUNAT y no representa una aceptación/', $inbox);
+        $this->assertStringContainsString('La simulación local no representa aceptación SUNAT', $inbox);
+        $this->assertStringContainsString('sin transmisión ni aceptación SUNAT', $inbox);
         $this->assertStringContainsString("'uncertain' => 'Resultado incierto; requiere revisión manual'", $support);
         $this->assertStringContainsString('ElectronicDocumentStatus::label($this->status)', $resource);
         $this->assertStringContainsString('SUNAT Beta no ofrece consulta de estado', $controller);

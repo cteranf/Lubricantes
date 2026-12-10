@@ -14,12 +14,100 @@ use App\Services\ElectronicInvoicingMode;
 use App\Services\ElectronicReceiptIssuanceService;
 use App\Services\ElectronicServiceUblLocalEligibility;
 use App\Services\ServiceSpotAssessmentService;
+use App\Support\ElectronicDocumentStatus;
+use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 
 class BillingElectronicDocumentController extends Controller
 {
     public function __construct(private ElectronicDocumentService $documents, private ElectronicDocumentEmissionService $emissions, private ElectronicReceiptIssuanceService $receipts, private ElectronicDocumentPdfRenderer $pdf, private ServiceSpotAssessmentService $spotAssessments, private ElectronicDocumentSpotAssessmentService $documentSpotAssessments, private ElectronicServiceUblLocalEligibility $serviceLocalEligibility, private ElectronicInvoicingMode $mode) {}
+
+    public function index(Request $request)
+    {
+        $filters = $request->validate([
+            'search' => ['nullable', 'string', 'max:100'],
+            'date_from' => ['nullable', 'date_format:Y-m-d'],
+            'date_to' => ['nullable', 'date_format:Y-m-d', 'after_or_equal:date_from'],
+            'document_type' => ['nullable', 'in:boleta,factura'],
+            'status' => ['nullable', 'string', 'max:50'],
+            'environment' => ['nullable', 'in:testing,production,unspecified'],
+            'context' => ['nullable', 'in:synthetic_qa,unspecified'],
+            'per_page' => ['nullable', 'integer', 'min:1', 'max:100'],
+        ]);
+        $query = ElectronicDocument::query()->with([
+            'order:id,user_id', 'order.user:id,name',
+            'receiptSummaryItem:id,electronic_document_id,electronic_receipt_summary_id',
+            'receiptSummaryItem.summary:id,document_id',
+        ]);
+        if (filled($filters['search'] ?? null)) {
+            $term = trim($filters['search']);
+            $digits = preg_replace('/\D+/', '', $term);
+            $query->where(function ($search) use ($term, $digits): void {
+                $search->where('series', 'like', '%'.$term.'%')
+                    ->orWhere('draft_reference', 'like', '%'.$term.'%')
+                    ->orWhereHas('order.user', fn ($user) => $user->where('name', 'like', '%'.$term.'%'));
+                if ($digits !== '') {
+                    $search->orWhere('document_number', (int) $digits)
+                        ->orWhere('order_id', (int) $digits);
+                }
+                if (preg_match('/^([A-Za-z0-9]+)-(\d+)$/', $term, $parts)) {
+                    $search->orWhere(fn ($number) => $number->where('series', $parts[1])->where('document_number', (int) $parts[2]));
+                }
+            });
+        }
+        if (filled($filters['date_from'] ?? null)) {
+            $query->whereRaw('COALESCE(confirmed_at, prepared_at) >= ?', [CarbonImmutable::parse($filters['date_from'])->startOfDay()->utc()->toDateTimeString()]);
+        }
+        if (filled($filters['date_to'] ?? null)) {
+            $query->whereRaw('COALESCE(confirmed_at, prepared_at) < ?', [CarbonImmutable::parse($filters['date_to'])->addDay()->startOfDay()->utc()->toDateTimeString()]);
+        }
+        foreach (['document_type', 'status'] as $field) {
+            if (filled($filters[$field] ?? null)) {
+                $query->where($field, $filters[$field]);
+            }
+        }
+        if (filled($filters['environment'] ?? null)) {
+            $filters['environment'] === 'unspecified' ? $query->whereNull('environment') : $query->where('environment', $filters['environment']);
+        }
+        if (filled($filters['context'] ?? null)) {
+            $context = 'amounts_snapshot->tax_profile_snapshot->profile_context';
+            $filters['context'] === 'unspecified' ? $query->whereNull($context) : $query->where($context, $filters['context']);
+        }
+
+        $page = $query->orderByRaw('COALESCE(confirmed_at, prepared_at) DESC')->orderByDesc('id')->paginate($filters['per_page'] ?? 20)->withQueryString();
+
+        return response()->json([
+            'data' => $page->getCollection()->map(function (ElectronicDocument $document): array {
+                $summary = $document->receiptSummaryItem?->summary;
+
+                return [
+                    'id' => (int) $document->id,
+                    'order_id' => (int) $document->order_id,
+                    'order_number' => '#'.str_pad((string) $document->order_id, 6, '0', STR_PAD_LEFT),
+                    'document_type' => $document->document_type,
+                    'series' => $document->series,
+                    'document_number' => $document->document_number,
+                    'draft_reference' => $document->draft_reference,
+                    'prepared_at' => $document->prepared_at?->toISOString(),
+                    'confirmed_at' => $document->confirmed_at?->toISOString(),
+                    'customer_name' => $document->order?->user?->name ?? 'No registrado',
+                    'recipient_name' => data_get($document->recipient_snapshot, 'name') ?: 'No registrado',
+                    'total' => data_get($document->amounts_snapshot, 'total'),
+                    'currency' => $document->currency,
+                    'status' => $document->status,
+                    'status_label' => ElectronicDocumentStatus::label($document->status),
+                    'result_code' => $document->result_code,
+                    'result_message' => $document->result_message,
+                    'environment' => $document->environment,
+                    'context' => data_get($document->amounts_snapshot, 'tax_profile_snapshot.profile_context'),
+                    'summary_id' => $summary?->id,
+                    'summary_document_id' => $summary?->document_id,
+                ];
+            })->values(),
+            'meta' => ['current_page' => $page->currentPage(), 'last_page' => $page->lastPage(), 'total' => $page->total(), 'from' => $page->firstItem(), 'to' => $page->lastItem()],
+        ]);
+    }
 
     public function prepare(Request $request, int $order)
     {
@@ -41,7 +129,7 @@ class BillingElectronicDocumentController extends Controller
 
     public function show(int $id)
     {
-        $document = ElectronicDocument::query()->with(['events.actor:id,name', 'attempts'])->findOrFail($id);
+        $document = ElectronicDocument::query()->with(['events.actor:id,name', 'attempts', 'receiptSummaryItem.summary:id,document_id'])->findOrFail($id);
 
         return response()->json(['data' => $this->documentPayload($document)]);
     }

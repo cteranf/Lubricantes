@@ -36,6 +36,32 @@ class ElectronicReceiptSummaryTest extends TestCase
 {
     use RefreshDatabase;
 
+    public function test_summary_history_paginates_from_frozen_totals_without_processing(): void
+    {
+        $actor = User::factory()->create(['role' => 'billing', 'is_active' => true]);
+        foreach ([1, 2, 3] as $sequence) {
+            ElectronicReceiptSummary::query()->create([
+                'issuer_tax_id' => '20123456789', 'environment' => 'testing', 'issue_date' => now()->toDateString(),
+                'sequence' => $sequence, 'document_id' => 'RC-20261209-'.$sequence,
+                'status' => 'queued', 'document_count' => 2,
+                'snapshot' => ['communication_mode' => 'local_simulation', 'documents' => [
+                    ['amounts_snapshot' => ['total' => '100.10']], ['amounts_snapshot' => ['total' => '18.20']],
+                ]],
+                'confirmed_by' => $actor->id, 'confirmed_at' => now()->subMinutes(3 - $sequence),
+            ]);
+        }
+        Sanctum::actingAs($actor);
+        $first = $this->getJson('/api/v1/billing/receipt-summaries?per_page=2')->assertOk()
+            ->assertJsonPath('meta.total', 3)->assertJsonPath('meta.last_page', 2)
+            ->assertJsonPath('data.0.document_id', 'RC-20261209-3')
+            ->assertJsonPath('data.0.total', '118.30');
+        $this->assertCount(2, $first->json('data'));
+        $this->getJson('/api/v1/billing/receipt-summaries?per_page=2&page=2')->assertOk()
+            ->assertJsonPath('data.0.document_id', 'RC-20261209-1');
+        $this->assertDatabaseCount('electronic_receipt_summary_attempts', 0);
+        Http::assertNothingSent();
+    }
+
     private array $certificate;
 
     protected function setUp(): void

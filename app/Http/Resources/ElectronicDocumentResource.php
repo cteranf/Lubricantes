@@ -18,6 +18,7 @@ class ElectronicDocumentResource extends JsonResource
             'status_label' => ElectronicDocumentStatus::label($this->status),
             'series' => $this->series,
             'document_number' => $this->document_number === null ? null : (int) $this->document_number,
+            'receipt_summary_id' => $this->whenLoaded('receiptSummaryItem', fn () => $this->receiptSummaryItem?->electronic_receipt_summary_id),
             'result_code' => $this->result_code,
             'result_message' => $this->result_message,
             'xml_hash' => $this->xml_hash,

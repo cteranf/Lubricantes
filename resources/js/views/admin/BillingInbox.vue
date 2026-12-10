@@ -1,37 +1,66 @@
 <template>
   <AdminLayout>
     <main class="mx-auto max-w-7xl space-y-6" aria-labelledby="billing-title">
-      <header class="rounded-2xl bg-slate-900 p-5 text-white shadow-sm sm:p-7">
-        <p class="text-xs font-bold uppercase tracking-[.16em] text-blue-300">CONSULTA DE PEDIDOS</p>
-        <h1 id="billing-title" class="mt-1 text-3xl font-black">Facturación</h1>
-        <p class="mt-2 max-w-2xl text-sm text-slate-300">
-          Revisa solicitudes del cliente y documentos. Las boletas se generan localmente; sus resúmenes usan simulación local por defecto. El transporte Beta solo se habilita de forma explícita para QA y nunca en producción.
-        </p>
+      <header class="rounded-2xl bg-slate-900 p-4 text-white shadow-sm sm:p-5">
+        <p class="text-xs font-bold uppercase tracking-[.16em] text-blue-300">VENTAS</p>
+        <h1 id="billing-title" class="mt-1 text-2xl font-black">Facturación</h1>
+        <p class="mt-1 text-sm text-slate-300">Consulta documentos, solicitudes y resúmenes desde sus registros históricos.</p>
       </header>
+      <p v-if="receiptLocalOnly" class="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm font-semibold text-amber-950" role="status">QA local-only: generación y resúmenes simulados sin transmisión ni aceptación SUNAT. Los documentos de prueba no tienen validez tributaria.</p>
+      <nav class="flex gap-2 overflow-x-auto border-b border-slate-200" aria-label="Secciones de facturación">
+        <button v-for="tab in billingTabs" :key="tab.value" type="button" class="shrink-0 rounded-t-lg px-4 py-3 text-sm font-bold focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-600" :class="activeTab === tab.value ? 'border-b-2 border-blue-700 bg-white text-blue-800' : 'text-slate-600 hover:bg-slate-50'" :aria-current="activeTab === tab.value ? 'page' : undefined" @click="selectTab(tab.value)">{{ tab.label }}</button>
+      </nav>
+      <details class="rounded-xl border border-slate-200 bg-white p-3 text-sm text-slate-700"><summary class="cursor-pointer font-semibold">Alcance técnico y comunicación</summary><p class="mt-2">Las boletas se generan y firman individualmente. Los resúmenes LOCAL-SIM son simulaciones y nunca acreditan aceptación SUNAT. El transporte Beta requiere habilitación explícita y una respuesta documental validada. Las solicitudes del cliente no son documentos emitidos.</p></details>
 
-      <section class="space-y-4 rounded-2xl border border-amber-300 bg-amber-50 p-4 shadow-sm sm:p-5" aria-labelledby="receipt-summary-title">
-        <p v-if="receiptLocalOnly" class="rounded-lg border border-emerald-300 bg-emerald-50 p-3 text-sm font-medium text-emerald-950" role="status">QA local-only: se permite generar y validar localmente. Resúmenes, consultas y trabajos quedan en simulación; no se transmite ni se acepta nada en SUNAT, aunque el switch Beta esté activado.</p>
+      <section v-if="activeTab === 'documents'" class="space-y-4" aria-label="Comprobantes electrónicos">
+        <form class="grid gap-3 rounded-2xl border border-slate-200 bg-white p-4 sm:grid-cols-2 lg:grid-cols-4" aria-label="Filtros de comprobantes" @submit.prevent="loadDocuments(1)">
+          <label class="text-sm font-semibold">Buscar<input v-model.trim="documentFilters.search" class="field mt-1" placeholder="Serie, número, cliente o pedido"></label>
+          <label class="text-sm font-semibold">Tipo<select v-model="documentFilters.document_type" class="field mt-1"><option value="">Todos</option><option value="boleta">Boleta</option><option value="factura">Factura</option></select></label>
+          <label class="text-sm font-semibold">Estado<select v-model="documentFilters.status" class="field mt-1"><option value="">Todos</option><option v-for="state in documentStates" :key="state.value" :value="state.value">{{ state.label }}</option></select></label>
+          <label class="text-sm font-semibold">Ambiente<select v-model="documentFilters.environment" class="field mt-1"><option value="">Todos</option><option value="testing">Pruebas</option><option value="production">Producción histórica</option><option value="unspecified">No especificado</option></select></label>
+          <label class="text-sm font-semibold">Contexto<select v-model="documentFilters.context" class="field mt-1"><option value="">Todos</option><option value="synthetic_qa">Sintético QA</option><option value="unspecified">No especificado</option></select></label>
+          <label class="text-sm font-semibold">Desde<input v-model="documentFilters.date_from" type="date" class="field mt-1"></label>
+          <label class="text-sm font-semibold">Hasta<input v-model="documentFilters.date_to" type="date" class="field mt-1"></label>
+          <div class="flex flex-wrap items-end gap-2"><Button type="submit" label="Aplicar" :disabled="documentsLoading" /><Button type="button" label="Limpiar" severity="secondary" outlined :disabled="documentsLoading" @click="clearDocuments" /></div>
+        </form>
+        <p v-if="documentsError" class="rounded-lg bg-red-50 p-3 text-sm text-red-800" role="alert">{{ documentsError }}</p>
+        <section class="overflow-hidden rounded-2xl border border-slate-200 bg-white" aria-label="Listado de comprobantes">
+          <p v-if="documentsLoading" class="p-8 text-center" role="status">Cargando comprobantes…</p>
+          <p v-else-if="!documents.length" class="p-8 text-center text-slate-600">No hay comprobantes para estos filtros.</p>
+          <div v-else class="overflow-x-auto"><table class="w-full min-w-[1050px] text-left text-sm"><thead class="bg-slate-50 text-xs uppercase text-slate-500"><tr><th class="p-3">Fecha</th><th class="p-3">Tipo</th><th class="p-3">Serie / número</th><th class="p-3">Cliente y receptor</th><th class="p-3">Pedido</th><th class="p-3 text-right">Total histórico</th><th class="p-3">Estado</th><th class="p-3">Comunicación</th><th class="p-3">Acciones</th></tr></thead><tbody><tr v-for="item in documents" :key="item.id" class="border-t"><td class="p-3">{{ formatDate(item.confirmed_at || item.prepared_at) }}<small class="block text-slate-500">{{ item.confirmed_at ? 'Generado' : 'Preparado' }}</small></td><td class="p-3">{{ receiptLabel(item.document_type) }}</td><td class="p-3 font-semibold">{{ item.series && item.document_number ? `${item.series}-${String(item.document_number).padStart(8, '0')}` : `Borrador · ${item.draft_reference || 'Sin referencia'}` }}<small v-if="!item.document_number" class="block text-slate-500">No emitido</small></td><td class="p-3">{{ item.customer_name }}<small class="block text-slate-500">Receptor: {{ item.recipient_name }}</small></td><td class="p-3">{{ item.order_number }}</td><td class="p-3 text-right">{{ item.currency || 'PEN' }} {{ item.total == null ? 'No disponible' : money(item.total) }}</td><td class="p-3"><Tag :severity="statusSeverity(item.status)" :value="item.status_label" /><small v-if="item.context === 'synthetic_qa'" class="block text-amber-800">Sintético QA · solo local</small></td><td class="p-3">{{ item.result_code || 'Sin resultado' }}<small class="block text-slate-500">{{ item.environment || 'No especificado' }} · {{ item.context || 'Contexto no especificado' }}</small></td><td class="p-3"><div class="flex flex-wrap gap-2"><Button label="Ver detalle" size="small" outlined @click="openDocumentFromList(item)" /><Button v-if="item.summary_id" label="Ver resumen" size="small" severity="secondary" outlined @click="openLinkedSummary(item.summary_id)" /></div></td></tr></tbody></table></div>
+          <footer v-if="documentPagination.total" class="flex flex-wrap items-center justify-between gap-3 border-t p-3 text-sm"><span>{{ documentPagination.from }}–{{ documentPagination.to }} de {{ documentPagination.total }}</span><div class="flex gap-2"><Button label="Anterior" size="small" outlined :disabled="documentsLoading || documentPagination.current_page <= 1" @click="loadDocuments(documentPagination.current_page - 1)" /><Button label="Siguiente" size="small" outlined :disabled="documentsLoading || documentPagination.current_page >= documentPagination.last_page" @click="loadDocuments(documentPagination.current_page + 1)" /></div></footer>
+        </section>
+      </section>
+
+      <section v-if="activeTab === 'summaries'" class="space-y-4 rounded-2xl border border-amber-300 bg-amber-50 p-4 shadow-sm sm:p-5" aria-labelledby="receipt-summary-title">
         <div class="flex flex-wrap items-start justify-between gap-3">
-          <div><p class="text-xs font-bold uppercase tracking-wide text-amber-800">BOLETAS · QA</p><h2 id="receipt-summary-title" class="mt-1 text-xl font-black text-slate-900">Resumen diario de boletas</h2><p class="mt-1 max-w-3xl text-sm text-slate-700">Primero genera cada boleta firmada y numerada. Luego selecciona documentos listos para incluirlos. {{ receiptCommunicationMode === 'sunat_beta' ? 'La configuración solicita el transporte de pruebas SUNAT Beta; una respuesta HTTP o un ticket no significan aceptación.' : 'La simulación local no contacta SUNAT y no representa una aceptación.' }}</p></div>
-          <Button label="Actualizar boletas" icon="pi pi-refresh" severity="secondary" outlined size="small" :disabled="summaryBusy" @click="refreshReceiptSummaries" />
+          <div><p class="text-xs font-bold uppercase tracking-wide text-amber-800">BOLETAS · QA</p><h2 id="receipt-summary-title" class="mt-1 text-xl font-black text-slate-900">Resúmenes diarios</h2><p class="mt-1 max-w-3xl text-sm text-slate-700">Consulta el historial o prepara un resumen con boletas ya firmadas y numeradas. {{ receiptCommunicationMode === 'sunat_beta' ? 'Una respuesta HTTP o un ticket no significan aceptación.' : 'La simulación local no representa aceptación SUNAT.' }}</p></div>
+          <div class="flex flex-wrap gap-2"><Button label="Preparar resumen" icon="pi pi-plus" size="small" :disabled="summaryBusy" @click="showSummarySelection = !showSummarySelection; refreshReceiptSummaries()" /><Button label="Actualizar" icon="pi pi-refresh" severity="secondary" outlined size="small" :disabled="summaryBusy" @click="refreshReceiptSummaries()" /></div>
         </div>
         <p v-if="summaryError" class="rounded-lg border border-red-200 bg-white p-3 text-sm text-red-800" role="alert">{{ summaryError }}</p>
+        <div v-if="showSummarySelection" class="space-y-3 rounded-xl border border-amber-200 bg-white p-3" aria-label="Selección de boletas para resumen">
         <p v-if="summarySetupReasons.length" class="rounded-lg border border-amber-200 bg-white p-3 text-sm text-amber-900" role="status"><b>Preparación no disponible:</b> {{ summarySetupReasons.map(blockingReasonLabel).join(' · ') }}</p>
         <div v-if="eligibleReceipts.length" class="overflow-x-auto rounded-xl border border-amber-200 bg-white">
           <table class="w-full min-w-[700px] text-left text-sm"><thead class="bg-white text-xs uppercase text-slate-500"><tr><th class="p-3">Seleccionar</th><th class="p-3">Pedido</th><th class="p-3">Documento firmado</th><th class="p-3 text-right">Total histórico</th><th class="p-3">Generado</th></tr></thead>
             <tbody><tr v-for="receipt in eligibleReceipts" :key="receipt.id" class="border-t border-slate-100"><td class="p-3"><input v-model="selectedReceiptIds" type="checkbox" :value="receipt.id" :aria-label="`Incluir boleta ${receipt.series}-${receipt.document_number} de ${receipt.order_number}`" :disabled="summaryBusy || !receipt.eligible || selectedReceiptIds.length >= 500 && !selectedReceiptIds.includes(receipt.id)" class="h-5 w-5 accent-blue-700" /></td><td class="p-3 font-semibold">{{ receipt.order_number }}<small v-if="receipt.synthetic_tax_profile_context_label" class="block font-normal text-amber-800">{{ receipt.synthetic_tax_profile_context_label }} · solo LOCAL-SIM</small><small v-if="!receipt.eligible" class="block font-normal text-amber-800">{{ (receipt.blocking_reasons || []).map(blockingReasonLabel).join(' · ') }}</small></td><td class="p-3">{{ receipt.series }}-{{ String(receipt.document_number).padStart(8, '0') }} · v{{ receipt.version }}</td><td class="p-3 text-right">S/ {{ money(receipt.total) }}</td><td class="p-3">{{ formatDate(receipt.prepared_at) }}</td></tr></tbody>
           </table>
         </div>
-        <p v-else class="rounded-xl border border-amber-200 bg-white p-4 text-sm text-slate-700" role="status">{{ summaryLoading ? 'Buscando borradores…' : 'No hay borradores de boleta disponibles para seleccionar.' }}</p>
+        <p v-else class="rounded-xl border border-amber-200 bg-white p-4 text-sm text-slate-700" role="status">{{ summaryLoading ? 'Buscando boletas firmadas…' : 'No hay boletas firmadas disponibles para seleccionar.' }}</p>
         <div class="flex flex-wrap items-center justify-between gap-3"><p class="text-sm text-slate-700">Seleccionadas: {{ selectedReceiptIds.length }} / 500</p><Button :label="receiptCommunicationMode === 'sunat_beta' ? 'Confirmar para envío Beta' : 'Incluir en resumen simulado'" icon="pi pi-file-edit" :disabled="summaryBusy || !electronicEnabled || !summarySetupAvailable || selectedReceiptIds.length === 0" @click="confirmReceiptSummary" /></div>
         <p v-if="!electronicEnabled" class="text-sm text-amber-900" role="status">El módulo está deshabilitado. Puedes consultar resúmenes existentes, pero no preparar uno nuevo.</p>
-        <div class="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
-          <section class="rounded-xl border border-amber-200 bg-white p-3" aria-label="Resúmenes diarios existentes"><h3 class="font-bold">Resúmenes preparados</h3><ul v-if="receiptSummaries.length" class="mt-2 divide-y"> <li v-for="summary in receiptSummaries" :key="summary.id" class="flex flex-wrap items-center justify-between gap-2 py-2 text-sm"><span><b>{{ summary.document_id }}</b><small class="block text-slate-500">{{ summary.document_count }} boletas · {{ summary.status_label }}</small><small v-if="summary.synthetic_tax_profile_context_label" class="block font-semibold text-amber-800">{{ summary.synthetic_tax_profile_context_label }} · solo LOCAL-SIM</small><small class="block text-slate-500">Comunicación: {{ communicationLabel(summary.communication_status, summary.communication_mode) }} · {{ communicationModeLabel(summary.communication_mode) }}</small></span><Button label="Ver detalle" size="small" severity="secondary" outlined :disabled="summaryBusy" @click="openReceiptSummary(summary.id)" /></li></ul><p v-else class="mt-2 text-sm text-slate-600">No hay resúmenes disponibles.</p></section>
-          <section v-if="selectedReceiptSummary" class="space-y-3 rounded-xl border border-amber-200 bg-white p-3" aria-label="Detalle del resumen diario"><div><h3 class="font-bold">{{ selectedReceiptSummary.document_id }}</h3><p class="text-sm text-slate-600">{{ selectedReceiptSummary.status_label }} · {{ communicationModeLabel(selectedReceiptSummary.communication_mode) }}</p><p v-if="selectedReceiptSummary.synthetic_tax_profile_context_label" class="mt-2 rounded border border-amber-300 bg-amber-50 p-2 text-sm font-semibold text-amber-950" role="status">{{ selectedReceiptSummary.synthetic_tax_profile_context_label }} · resumen exclusivamente LOCAL-SIM; no se transmite ni se consulta SUNAT.</p></div><dl class="grid gap-2 rounded bg-amber-50 p-3 text-sm sm:grid-cols-2"><div><dt class="font-semibold">Estado de comunicación</dt><dd>{{ selectedReceiptSummary.communication_status_label }}</dd></div><div><dt class="font-semibold">Ticket externo SUNAT Beta</dt><dd>{{ selectedReceiptSummary.external_ticket || 'No hay ticket externo persistido' }}</dd></div></dl><p v-if="selectedReceiptSummary.local_simulation_id" class="break-all rounded bg-slate-50 p-2 font-mono text-xs">Identificador LOCAL-SIM (solo local): {{ selectedReceiptSummary.local_simulation_id }}</p><p v-if="selectedReceiptSummary.result_message" class="text-sm" role="status">{{ selectedReceiptSummary.result_message }}</p><ul class="divide-y rounded border"><li v-for="item in selectedReceiptSummary.items || []" :key="item.line_number" class="flex justify-between gap-2 p-2 text-sm"><span>Línea {{ item.line_number }} · {{ item.document?.order_number }} · {{ item.document?.series }}-{{ String(item.document?.document_number || '').padStart(8, '0') }}</span><span>{{ summaryItemLabel(item.result_status) }}</span></li></ul><div class="flex flex-wrap gap-2"><Button v-if="canQueryReceiptSummary" :label="selectedReceiptSummary.communication_mode === 'sunat_beta' ? 'Consultar ticket Beta' : 'Consultar estado simulado'" icon="pi pi-refresh" size="small" severity="secondary" outlined :disabled="summaryBusy || !electronicEnabled" @click="queryReceiptSummary" /><Button v-if="selectedReceiptSummary.files?.xml" :label="selectedReceiptSummary.simulated ? 'XML simulado' : 'XML de prueba'" icon="pi pi-download" size="small" severity="secondary" outlined :disabled="summaryBusy" @click="downloadReceiptSummary('xml')" /><Button v-if="selectedReceiptSummary.files?.archive" :label="selectedReceiptSummary.simulated ? 'ZIP simulado' : 'ZIP de prueba'" icon="pi pi-download" size="small" severity="secondary" outlined :disabled="summaryBusy" @click="downloadReceiptSummary('archive')" /><Button v-if="selectedReceiptSummary.files?.cdr" label="CDR SUNAT Beta" icon="pi pi-download" size="small" severity="secondary" outlined :disabled="summaryBusy" @click="downloadReceiptSummary('cdr')" /></div><p v-if="selectedReceiptSummary.simulated" class="text-xs text-slate-500">No hay CDR auténtica en este modo simulado; no se fabrica ningún resultado descargable.</p><p v-else class="text-xs text-amber-800">Ambiente de pruebas SUNAT Beta. Ticket y HTTP 200 no equivalen a aceptación; el resultado documental se muestra solo tras validar una CDR correspondiente.</p></section>
+        </div>
+        <div class="space-y-4">
+          <section class="overflow-hidden rounded-xl border border-amber-200 bg-white" aria-label="Historial de resúmenes diarios">
+            <p v-if="summaryLoading" class="p-6 text-center" role="status">Cargando resúmenes…</p>
+            <p v-else-if="!receiptSummaries.length" class="p-6 text-center text-slate-600">No hay resúmenes disponibles.</p>
+            <div v-else class="overflow-x-auto"><table class="w-full min-w-[850px] text-left text-sm"><thead class="bg-amber-50 text-xs uppercase text-slate-600"><tr><th class="p-3">Identificador</th><th class="p-3">Fecha</th><th class="p-3">Boletas</th><th class="p-3 text-right">Total histórico</th><th class="p-3">Modo y contexto</th><th class="p-3">Estado</th><th class="p-3">Acción</th></tr></thead><tbody><tr v-for="summary in receiptSummaries" :key="summary.id" class="border-t"><td class="p-3 font-semibold">{{ summary.document_id }}</td><td class="p-3">{{ formatDate(summary.confirmed_at) }}</td><td class="p-3">{{ summary.document_count }}</td><td class="p-3 text-right">S/ {{ money(summary.total) }}</td><td class="p-3">{{ communicationModeLabel(summary.communication_mode) }}<small v-if="summary.synthetic_tax_profile_context_label" class="block text-amber-800">{{ summary.synthetic_tax_profile_context_label }}</small></td><td class="p-3">{{ summary.status_label }}<small class="block">{{ communicationLabel(summary.communication_status, summary.communication_mode) }}</small></td><td class="p-3"><Button label="Ver detalle" size="small" outlined :disabled="summaryBusy" @click="openReceiptSummary(summary.id)" /></td></tr></tbody></table></div>
+            <footer v-if="summaryPagination.total" class="flex flex-wrap items-center justify-between gap-3 border-t p-3 text-sm"><span>{{ summaryPagination.from }}–{{ summaryPagination.to }} de {{ summaryPagination.total }}</span><div class="flex gap-2"><Button label="Anterior" size="small" outlined :disabled="summaryLoading || summaryPagination.current_page <= 1" @click="refreshReceiptSummaries(summaryPagination.current_page - 1)" /><Button label="Siguiente" size="small" outlined :disabled="summaryLoading || summaryPagination.current_page >= summaryPagination.last_page" @click="refreshReceiptSummaries(summaryPagination.current_page + 1)" /></div></footer>
+          </section>
+          <section v-if="selectedReceiptSummary" class="space-y-3 rounded-xl border border-amber-200 bg-white p-3" aria-label="Detalle del resumen diario"><div><h3 class="font-bold">{{ selectedReceiptSummary.document_id }}</h3><p class="text-sm text-slate-600">{{ selectedReceiptSummary.status_label }} · {{ communicationModeLabel(selectedReceiptSummary.communication_mode) }}</p><p v-if="selectedReceiptSummary.synthetic_tax_profile_context_label" class="mt-2 rounded border border-amber-300 bg-amber-50 p-2 text-sm font-semibold text-amber-950" role="status">{{ selectedReceiptSummary.synthetic_tax_profile_context_label }} · resumen exclusivamente LOCAL-SIM; no se transmite ni se consulta SUNAT.</p></div><dl class="grid gap-2 rounded bg-amber-50 p-3 text-sm sm:grid-cols-2"><div><dt class="font-semibold">Estado de comunicación</dt><dd>{{ selectedReceiptSummary.communication_status_label }}</dd></div><div><dt class="font-semibold">Ticket externo SUNAT Beta</dt><dd>{{ selectedReceiptSummary.external_ticket || 'No hay ticket externo persistido' }}</dd></div></dl><p v-if="selectedReceiptSummary.local_simulation_id" class="break-all rounded bg-slate-50 p-2 font-mono text-xs">Identificador LOCAL-SIM (solo local): {{ selectedReceiptSummary.local_simulation_id }}</p><p v-if="selectedReceiptSummary.result_message" class="text-sm" role="status">{{ selectedReceiptSummary.result_message }}</p><ul class="divide-y rounded border"><li v-for="item in selectedReceiptSummary.items || []" :key="item.line_number" class="flex justify-between gap-2 p-2 text-sm"><span>Línea {{ item.line_number }} · {{ item.document?.order_number }} · {{ item.document?.series }}-{{ String(item.document?.document_number || '').padStart(8, '0') }}</span><span>{{ summaryItemLabel(item.result_status) }}</span></li></ul><div class="flex flex-wrap gap-2"><Button v-if="canQueryReceiptSummary" :label="selectedReceiptSummary.communication_mode === 'sunat_beta' ? 'Consultar ticket Beta' : 'Consultar estado simulado'" icon="pi pi-refresh" size="small" severity="secondary" outlined :disabled="summaryBusy || !electronicEnabled" @click="queryReceiptSummary" /><Button v-if="selectedReceiptSummary.files?.xml" :label="selectedReceiptSummary.simulated ? 'XML simulado' : 'XML de prueba'" icon="pi pi-download" size="small" severity="secondary" outlined :disabled="summaryBusy" @click="downloadReceiptSummary('xml')" /><Button v-if="selectedReceiptSummary.files?.archive" :label="selectedReceiptSummary.simulated ? 'ZIP simulado' : 'ZIP de prueba'" icon="pi pi-download" size="small" severity="secondary" outlined :disabled="summaryBusy" @click="downloadReceiptSummary('archive')" /><Button v-if="selectedReceiptSummary.files?.cdr" label="CDR SUNAT Beta" icon="pi pi-download" size="small" severity="secondary" outlined :disabled="summaryBusy" @click="downloadReceiptSummary('cdr')" /></div><p v-if="selectedReceiptSummary.simulated" class="text-xs text-slate-500">No hay CDR auténtica en este modo simulado; no se fabrica ningún resultado descargable.</p><p v-else class="text-xs text-amber-800">Ambiente de pruebas SUNAT Beta. Ticket y HTTP 200 no equivalen a aceptación; el resultado documental se muestra solo tras validar una CDR correspondiente.</p><ol v-if="selectedReceiptSummary.history?.length" class="space-y-1 border-t pt-3 text-xs text-slate-600" aria-label="Historial del resumen"><li v-for="(event, index) in selectedReceiptSummary.history" :key="index">{{ event.event_type }} · {{ formatDate(event.created_at) }}</li></ol></section>
         </div>
       </section>
 
-      <section class="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm" aria-label="Filtros de facturación">
+      <section v-if="activeTab === 'requests'" class="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm" aria-label="Filtros de solicitudes pendientes">
         <form class="grid gap-3 sm:grid-cols-2 lg:grid-cols-6" @submit.prevent="load(1)">
           <label class="text-sm font-semibold text-slate-700 lg:col-span-2">
             Número de pedido o cliente
@@ -51,8 +80,8 @@
         </form>
       </section>
 
-      <p v-if="error" class="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-900" role="alert">{{ error }}</p>
-      <section class="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm" aria-label="Pedidos para consulta de facturación">
+      <p v-if="activeTab === 'requests' && error" class="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-900" role="alert">{{ error }}</p>
+      <section v-if="activeTab === 'requests'" class="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm" aria-label="Solicitudes pendientes de facturación">
         <div v-if="loading" class="p-10 text-center text-slate-600" role="status"><i class="pi pi-spin pi-spinner mr-2" aria-hidden="true"></i>Cargando pedidos…</div>
         <div v-else-if="!rows.length" class="p-10 text-center text-slate-600"><i class="pi pi-file text-3xl text-slate-300" aria-hidden="true"></i><p class="mt-2 font-semibold">No hay pedidos para estos filtros</p><p class="mt-1 text-sm">Prueba otro rango de fechas o tipo de comprobante.</p></div>
         <div v-else class="overflow-x-auto">
@@ -121,6 +150,7 @@
                   <div class="flex flex-wrap items-center gap-2"><Tag :value="draft.status_label" :severity="statusSeverity(draft.status)" /><span v-if="draft.result_code" class="rounded bg-slate-100 px-2 py-1 font-mono text-xs">Código {{ draft.result_code }}</span></div>
                 </div>
                 <p v-if="draft.series && draft.document_number" class="rounded bg-blue-50 p-3 text-sm font-semibold text-blue-950">Numeración de prueba: {{ draft.series }}-{{ String(draft.document_number).padStart(8, '0') }}</p>
+                <Button v-if="draft.receipt_summary_id" label="Abrir resumen asociado" size="small" severity="secondary" outlined @click="openLinkedSummary(draft.receipt_summary_id)" />
                 <p v-if="draft.result_message" class="rounded bg-slate-50 p-3 text-sm text-slate-800" role="status">{{ draft.result_message }}</p>
                 <p v-if="draft.amounts?.tax_profile_snapshot?.profile_context_label" class="rounded border border-amber-300 bg-amber-50 p-3 text-sm font-bold text-amber-950" role="status">{{ draft.amounts.tax_profile_snapshot.profile_context_label }} · generación permitida únicamente en staging con local-only; nunca transmitir ni consultar externamente.</p>
                 <p v-if="['uncertain', 'submitted'].includes(draft.status)" class="rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900" role="status">Beta no ofrece una consulta de estado para este envío síncrono. No se enviará otra solicitud desde esta pantalla; conserva la numeración y revisa el resultado por el canal Beta autorizado.</p>
@@ -197,7 +227,8 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 import { useToast } from 'primevue/usetoast';
 import { useConfirm } from 'primevue/useconfirm';
 import api from '@/api';
@@ -210,6 +241,14 @@ import { useAuthStore } from '@/stores/auth';
 const toast = useToast();
 const confirm = useConfirm();
 const authStore = useAuthStore();
+const route = useRoute(), router = useRouter();
+const billingTabs = [{ value: 'documents', label: 'Comprobantes' }, { value: 'requests', label: 'Solicitudes pendientes' }, { value: 'summaries', label: 'Resúmenes diarios' }];
+const activeTab = ref('documents');
+const documentStates = Object.entries({ draft: 'Borrador · No emitido', ready_for_summary: 'Boleta lista para resumen', locally_generated: 'Generado localmente', summary_pending: 'Resumen pendiente', summary_uncertain: 'Resumen incierto', summary_failed: 'Falló simulación', reported: 'Informado en simulación', summary_rejected: 'Resumen rechazado', queued: 'En cola', processing: 'Procesando', submitted: 'Enviado; pendiente', uncertain: 'Resultado incierto', accepted: 'Aceptado en pruebas', accepted_observed: 'Aceptado con observaciones', rejected: 'Rechazado', sunat_exception: 'Excepción SUNAT', transmission_blocked: 'Transmisión bloqueada' }).map(([value, label]) => ({ value, label }));
+const documentFilters = reactive({ search: '', document_type: '', status: '', environment: '', context: '', date_from: '', date_to: '' });
+const documents = ref([]), documentPagination = ref({}), documentsLoading = ref(false), documentsError = ref('');
+const summaryPagination = ref({}), showSummarySelection = ref(false);
+const documentPage = ref(1), requestPage = ref(1), summaryPage = ref(1);
 const filters = reactive({ search: '', receipt_type: '', date_from: '', date_to: '', missing_data: false });
 const rows = ref([]), pagination = ref({}), loading = ref(false), error = ref('');
 const detailOpen = ref(false), detailLoading = ref(false), detail = ref(null), detailError = ref('');
@@ -241,6 +280,7 @@ const canQueryReceiptSummary = computed(() => {
 });
 let listRequestSequence = 0;
 let detailRequestSequence = 0;
+let documentRequestSequence = 0, summaryRequestSequence = 0, urlWritePending = false;
 const sellerFields = [{ key: 'commercial_name', label: 'Nombre comercial' }, { key: 'legal_name', label: 'Razón social' }, { key: 'tax_id_type', label: 'Tipo de identificación' }, { key: 'tax_id_number', label: 'Número tributario' }, { key: 'country_code', label: 'País' }, { key: 'fiscal_address', label: 'Dirección fiscal' }];
 const recipientFields = [{ key: 'document_type', label: 'Tipo de documento' }, { key: 'document_number', label: 'Número de documento' }, { key: 'name', label: 'Receptor' }, { key: 'billing_address', label: 'Dirección de facturación' }, { key: 'email', label: 'Correo' }];
 
@@ -286,6 +326,51 @@ function latestSpot(lineId) { return spotHistory(lineId)[0] || null; }
 function spotHistory(lineId) { return spotAssessments.value[lineId] || []; }
 function spotOutcomeLabel(value) { return ({ indeterminate: 'Indeterminado', subject: 'Sujeto', not_subject: 'No sujeto sustentado' })[value] || 'Sin evaluación'; }
 function quantityNatureLabel(value) { return value === 'quantifiable' ? 'Cuantificable' : value === 'non_quantifiable' ? 'No cuantificable' : 'Naturaleza pendiente'; }
+function queryValue(value) { return typeof value === 'string' ? value : ''; }
+function pageValue(value) { const page = Number.parseInt(queryValue(value), 10); return Number.isInteger(page) && page > 0 ? page : 1; }
+function writeUrl() {
+  const query = { tab: activeTab.value === 'documents' ? undefined : activeTab.value };
+  Object.entries(documentFilters).forEach(([key, value]) => { if (value) query[`document_${key}`] = value; });
+  Object.entries(filters).forEach(([key, value]) => { if (value) query[`request_${key}`] = value === true ? '1' : value; });
+  if (documentPage.value > 1) query.document_page = String(documentPage.value);
+  if (requestPage.value > 1) query.request_page = String(requestPage.value);
+  if (summaryPage.value > 1) query.summary_page = String(summaryPage.value);
+  urlWritePending = true;
+  router.replace({ path: route.path, query }).finally(() => { urlWritePending = false; });
+}
+function selectTab(tab) {
+  if (activeTab.value === tab) return;
+  activeTab.value = tab; writeUrl();
+  if (tab === 'documents') loadDocuments(documentPage.value);
+  if (tab === 'requests') load(requestPage.value);
+  if (tab === 'summaries') refreshReceiptSummaries(summaryPage.value);
+}
+async function loadDocuments(page = 1) {
+  const requestId = ++documentRequestSequence;
+  documentsLoading.value = true; documentsError.value = '';
+  try {
+    const params = Object.fromEntries(Object.entries({ ...documentFilters, page }).filter(([, value]) => value !== ''));
+    const response = (await api.get('/billing/electronic-documents', { params })).data;
+    if (requestId !== documentRequestSequence) return;
+    documents.value = response.data || []; documentPagination.value = response.meta || {};
+    documentPage.value = response.meta?.current_page || 1;
+    if (activeTab.value === 'documents') writeUrl();
+  } catch (exception) { if (requestId === documentRequestSequence) documentsError.value = exception.response?.data?.message || 'No se pudo cargar el listado de comprobantes.'; }
+  finally { if (requestId === documentRequestSequence) documentsLoading.value = false; }
+}
+function clearDocuments() { Object.assign(documentFilters, { search: '', document_type: '', status: '', environment: '', context: '', date_from: '', date_to: '' }); loadDocuments(1); }
+async function openDocumentFromList(item) { await openDetail({ id: item.order_id }); if (detail.value) await openDraft(item.id); }
+async function openLinkedSummary(id) { if (detailOpen.value) closeDetail(); selectTab('summaries'); await openReceiptSummary(id); }
+function restoreUrl() {
+  const tab = queryValue(route.query.tab);
+  activeTab.value = billingTabs.some(item => item.value === tab) ? tab : 'documents';
+  Object.keys(documentFilters).forEach(key => { documentFilters[key] = queryValue(route.query[`document_${key}`]); });
+  Object.keys(filters).forEach(key => { filters[key] = key === 'missing_data' ? route.query.request_missing_data === '1' : queryValue(route.query[`request_${key}`]); });
+  documentPage.value = pageValue(route.query.document_page); requestPage.value = pageValue(route.query.request_page); summaryPage.value = pageValue(route.query.summary_page);
+  if (activeTab.value === 'documents') loadDocuments(documentPage.value);
+  if (activeTab.value === 'requests') load(requestPage.value);
+  if (activeTab.value === 'summaries') refreshReceiptSummaries(summaryPage.value);
+}
 async function loadSpotAssessments(id) {
   spotError.value = ''; spotAssessments.value = {}; spotErrors.value = {};
   serviceLines.value.forEach(line => { spotForms.value[line.order_item_id] ||= { outcome: 'indeterminate', rationale: '', evidence_reference: '' }; });
@@ -343,25 +428,30 @@ async function saveSpotAssessment(line) {
 }
 
 async function loadElectronicStatus() {
-  try { electronicEnabled.value = Boolean((await api.get('/billing/electronic-invoicing/status')).data.data.commercial_enabled); }
+  try { const status = (await api.get('/billing/electronic-invoicing/status')).data.data; electronicEnabled.value = Boolean(status.commercial_enabled); receiptLocalOnly.value = Boolean(status.local_only); }
   catch { electronicEnabled.value = false; }
 }
-async function refreshReceiptSummaries() {
+async function refreshReceiptSummaries(page = summaryPagination.value.current_page || 1) {
+  const requestId = ++summaryRequestSequence;
   summaryLoading.value = true; summaryError.value = '';
   try {
     const [eligibleResponse, summaryResponse] = await Promise.all([
       api.get('/billing/receipt-summaries/eligible'),
-      api.get('/billing/receipt-summaries'),
+      api.get('/billing/receipt-summaries', { params: { page } }),
     ]);
+    if (requestId !== summaryRequestSequence) return;
     eligibleReceipts.value = eligibleResponse.data.data || [];
     summarySetupAvailable.value = Boolean(eligibleResponse.data.meta?.preparation_available);
     summarySetupReasons.value = eligibleResponse.data.meta?.blocking_reasons || [];
     receiptCommunicationMode.value = eligibleResponse.data.meta?.communication_mode || 'local_simulation';
     receiptLocalOnly.value = Boolean(eligibleResponse.data.meta?.local_only);
     receiptSummaries.value = summaryResponse.data.data || [];
+    summaryPagination.value = summaryResponse.data.meta || {};
+    summaryPage.value = summaryResponse.data.meta?.current_page || 1;
     selectedReceiptIds.value = selectedReceiptIds.value.filter(id => eligibleReceipts.value.some(receipt => receipt.id === id));
-  } catch (exception) { summaryError.value = exception.response?.data?.message || 'No se pudieron cargar los borradores o resúmenes.'; }
-  finally { summaryLoading.value = false; }
+    if (activeTab.value === 'summaries') writeUrl();
+  } catch (exception) { if (requestId === summaryRequestSequence) summaryError.value = exception.response?.data?.message || 'No se pudieron cargar las boletas elegibles o los resúmenes.'; }
+  finally { if (requestId === summaryRequestSequence) summaryLoading.value = false; }
 }
 function confirmReceiptSummary() {
   if (summaryBusy.value || !electronicEnabled.value || !summarySetupAvailable.value || selectedReceiptIds.value.length === 0) return;
@@ -382,9 +472,10 @@ async function prepareReceiptSummary() {
     const response = await api.post('/billing/receipt-summaries', { documents: selected });
     selectedReceiptSummary.value = response.data.data;
     selectedReceiptIds.value = [];
+    showSummarySelection.value = false;
     await refreshReceiptSummaries();
     await openReceiptSummary(response.data.data.id);
-    await load(1);
+    await Promise.all([load(pagination.value.current_page || 1), loadDocuments(documentPagination.value.current_page || 1)]);
     toast.add({ severity: receiptCommunicationMode.value === 'sunat_beta' ? 'warn' : 'info', summary: receiptCommunicationMode.value === 'sunat_beta' ? 'Resumen confirmado para Beta' : 'Resumen procesado localmente', detail: response.data.message, life: 7000 });
   } catch (exception) { summaryError.value = exception.response?.data?.message || 'No se confirmó la respuesta. Revisa la misma selección antes de reintentar.'; }
   finally { summaryBusy.value = false; }
@@ -401,7 +492,7 @@ async function queryReceiptSummary() {
   try {
     const id = selectedReceiptSummary.value.id;
     selectedReceiptSummary.value = (await api.post(`/billing/receipt-summaries/${id}/query`, {})).data.data;
-    await refreshReceiptSummaries();
+    await Promise.all([refreshReceiptSummaries(), loadDocuments(documentPagination.value.current_page || 1)]);
   } catch (exception) { summaryError.value = exception.response?.data?.message || 'No se pudo completar la consulta del resumen.'; }
   finally { summaryBusy.value = false; }
 }
@@ -426,6 +517,8 @@ async function load(page = 1) {
     if (requestId !== listRequestSequence) return;
     rows.value = response.data || [];
     pagination.value = response.meta || {};
+    requestPage.value = response.meta?.current_page || 1;
+    if (activeTab.value === 'requests') writeUrl();
   } catch (exception) {
     if (requestId === listRequestSequence) error.value = exception.response?.data?.message || 'No se pudo cargar la bandeja.';
   } finally {
@@ -467,6 +560,7 @@ async function prepareDraft() {
     setDraft(response.data.data); preparationKey.value = ''; clearPreparationKey(orderId);
     await Promise.all([loadSpotAssessments(response.data.data.id), loadDocumentSpotAssessments(response.data.data.id)]);
     try { await refreshOrder(orderId); } catch { detailError.value = 'El borrador se preparó; no se pudo actualizar la lista del pedido.'; }
+    await loadDocuments(documentPage.value);
     toast.add({ severity: 'success', summary: 'Borrador preparado', detail: 'La solicitud sigue sin estar emitida.', life: 4500 });
   } catch (exception) { documentError.value = exception.response?.data?.message || 'No se confirmó la respuesta. Reintenta desde este pedido para recuperar el mismo borrador.'; }
   finally { documentBusy.value = false; }
@@ -523,6 +617,7 @@ async function generateServicesLocally() {
     emissionReadiness.value = (await api.get(`/billing/electronic-documents/${id}/readiness`)).data.data;
     await refreshOrder(orderId);
     await load(pagination.value.current_page || 1);
+    await loadDocuments(documentPage.value);
     toast.add({ severity: 'info', summary: 'Documento generado localmente', detail: 'XML firmado y validado desde snapshots. No se transmitió ni aceptó en SUNAT.', life: 6000 });
   } catch (exception) {
     documentError.value = exception.response?.data?.message || 'No se pudo generar el documento local. No se reintentó automáticamente.';
@@ -540,6 +635,7 @@ async function issueDraft() {
     await refreshOrder(orderId);
     await load(pagination.value.current_page || 1);
     await refreshReceiptSummaries();
+    await loadDocuments(documentPage.value);
     toast.add({ severity: 'info', summary: draft.value.document_type === 'boleta' ? 'Boleta generada localmente' : 'Envío de prueba procesado', detail: draft.value.document_type === 'boleta' ? 'XML firmado y almacenado. Aún no está incluida en un resumen ni comunicada.' : 'Revisa el estado documental y la respuesta recibida; no se infiere aceptación por el HTTP.', life: 6000 });
   } catch (exception) {
     documentError.value = exception.response?.data?.message || 'No se confirmó la respuesta. Se consultará el mismo documento para comprobar si quedó procesado; no se repetirá el envío automáticamente.';
@@ -566,7 +662,7 @@ async function saveDraft() {
     setDraft((await api.put(`/billing/electronic-documents/${id}`, { version: draft.value.version, seller: Object.fromEntries(sellerFields.map(field => [field.key, draft.value.seller[field.key] || null])), recipient: Object.fromEntries(recipientFields.map(field => [field.key, draft.value.recipient[field.key] || null])) })).data.data);
     await loadSpotAssessments(id);
     await loadDocumentSpotAssessments(id);
-    await refreshOrder(orderId); toast.add({ severity: 'success', summary: 'Borrador actualizado', detail: 'Los cambios se guardaron en la versión vigente.', life: 4500 });
+    await refreshOrder(orderId); await loadDocuments(documentPage.value); toast.add({ severity: 'success', summary: 'Borrador actualizado', detail: 'Los cambios se guardaron en la versión vigente.', life: 4500 });
   } catch (exception) {
     versionConflict.value = exception.response?.status === 409;
     if (versionConflict.value) conflictEdits.value = { seller: formChanges(draft.value.seller, draftBase.value?.seller, sellerFields), recipient: formChanges(draft.value.recipient, draftBase.value?.recipient, recipientFields) };
@@ -574,8 +670,8 @@ async function saveDraft() {
     documentError.value = versionConflict.value ? 'El borrador cambió en otra sesión. Carga la versión vigente para revisar tus cambios antes de guardar.' : exception.response?.data?.message || 'No se pudo guardar el borrador. Tus datos permanecen en el formulario.';
   } finally { documentBusy.value = false; }
 }
-onMounted(() => load());
-onMounted(() => { loadElectronicStatus(); refreshReceiptSummaries(); });
+watch(() => route.fullPath, () => { if (!urlWritePending) restoreUrl(); }, { immediate: true });
+onMounted(() => { loadElectronicStatus(); if (activeTab.value !== 'summaries') refreshReceiptSummaries(summaryPage.value); });
 </script>
 
 <style scoped>

@@ -21,6 +21,11 @@ class BillingOrderController extends Controller
             'per_page' => ['nullable', 'integer', 'min:1', 'max:100'],
         ]);
         $query = Order::query()
+            ->whereNotNull('requested_receipt_type')
+            ->where(function ($pending): void {
+                $pending->whereDoesntHave('electronicDocuments')
+                    ->orWhereHas('electronicDocuments', fn ($documents) => $documents->where('status', 'draft'));
+            })
             ->select([
                 'id', 'user_id', 'created_at', 'total', 'payment_status', 'requested_receipt_type',
                 'requested_identity_type', 'requested_identity_number', 'requested_identity_required',

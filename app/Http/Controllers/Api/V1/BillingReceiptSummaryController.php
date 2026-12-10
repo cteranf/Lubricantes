@@ -108,9 +108,10 @@ class BillingReceiptSummaryController extends Controller
         ]);
     }
 
-    public function index()
+    public function index(Request $request)
     {
-        $page = ElectronicReceiptSummary::query()->withCount('items')->latest('id')->paginate(20);
+        $filters = $request->validate(['per_page' => ['nullable', 'integer', 'min:1', 'max:100']]);
+        $page = ElectronicReceiptSummary::query()->withCount('items')->orderByDesc('confirmed_at')->orderByDesc('id')->paginate($filters['per_page'] ?? 20)->withQueryString();
 
         return response()->json([
             'data' => $page->getCollection()->map(fn (ElectronicReceiptSummary $summary): array => [
@@ -118,6 +119,8 @@ class BillingReceiptSummaryController extends Controller
                 'issue_date' => $summary->issue_date?->toDateString(), 'status' => $summary->status,
                 'status_label' => (new ElectronicReceiptSummaryResource($summary))->resolve()['status_label'],
                 'document_count' => (int) $summary->items_count,
+                'total' => number_format(collect(data_get($summary->snapshot, 'documents', []))->sum(fn (array $document): int => (int) round(((float) data_get($document, 'amounts_snapshot.total', 0)) * 100)) / 100, 2, '.', ''),
+                'confirmed_at' => $summary->confirmed_at?->toISOString(),
                 'local_simulation_id' => $summary->local_simulation_id,
                 'external_ticket' => $summary->external_ticket,
                 'communication_status' => $summary->communication_status,
@@ -126,7 +129,7 @@ class BillingReceiptSummaryController extends Controller
                 'synthetic_tax_profile_context_label' => data_get($summary->snapshot, 'synthetic_tax_profile_context') === SyntheticTaxProfileContext::CONTEXT
                     ? SyntheticTaxProfileContext::LABEL : null,
             ])->all(),
-            'meta' => ['current_page' => $page->currentPage(), 'last_page' => $page->lastPage(), 'total' => $page->total()],
+            'meta' => ['current_page' => $page->currentPage(), 'last_page' => $page->lastPage(), 'total' => $page->total(), 'from' => $page->firstItem(), 'to' => $page->lastItem()],
         ]);
     }
 

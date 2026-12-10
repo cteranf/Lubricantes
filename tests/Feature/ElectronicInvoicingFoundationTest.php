@@ -55,6 +55,58 @@ class ElectronicInvoicingFoundationTest extends TestCase
         config(['electronic_invoicing.enabled' => true]);
     }
 
+    public function test_billing_navigation_lists_every_document_and_only_unprepared_or_editable_requests_without_side_effects(): void
+    {
+        $customer = User::factory()->create(['role' => 'customer', 'name' => 'Cliente Navegación QA']);
+        $order = $this->order($customer, '118.00');
+        $unprepared = $this->order($customer, '50.00');
+        $other = $this->order($customer, '30.00');
+        $make = function (Order $target, string $status, ?string $series, ?int $number): ElectronicDocument {
+            return ElectronicDocument::query()->create([
+                'order_id' => $target->id, 'draft_reference' => (string) Str::uuid(),
+                'preparation_key' => (string) Str::uuid(), 'document_type' => 'boleta', 'status' => $status,
+                'environment' => 'testing', 'connection_type' => 'direct_sunat',
+                'seller_snapshot' => [], 'recipient_snapshot' => ['name' => 'Receptor histórico QA'],
+                'lines_snapshot' => [], 'amounts_snapshot' => ['total' => $target->total],
+                'currency' => 'PEN', 'version' => 1, 'prepared_at' => now(),
+                'series' => $series, 'document_number' => $number,
+            ]);
+        };
+        $draft = $make($order, 'draft', null, null);
+        $numbered = $make($order, 'ready_for_summary', 'B001', 1);
+        $numbered->forceFill(['confirmed_at' => now()->addDays(2)])->save();
+        $make($other, 'ready_for_summary', 'B001', 2);
+        $billing = User::factory()->create(['role' => 'billing', 'is_active' => true]);
+        Sanctum::actingAs($customer);
+        $this->getJson('/api/v1/billing/electronic-documents')->assertForbidden();
+        Sanctum::actingAs(User::factory()->create(['role' => 'treasury', 'is_active' => true]));
+        $this->getJson('/api/v1/billing/electronic-documents')->assertForbidden();
+        Sanctum::actingAs(User::factory()->create(['role' => 'billing', 'is_active' => false]));
+        $this->getJson('/api/v1/billing/electronic-documents')->assertForbidden();
+        Sanctum::actingAs($billing);
+        config(['electronic_invoicing.enabled' => false]);
+        $listed = $this->getJson('/api/v1/billing/electronic-documents?per_page=2')->assertOk()
+            ->assertJsonPath('meta.total', 3)->assertJsonPath('meta.last_page', 2);
+        $this->assertCount(2, $listed->json('data'));
+        $this->getJson('/api/v1/billing/electronic-documents?search=B001-00000001')->assertOk()
+            ->assertJsonPath('meta.total', 1)->assertJsonPath('data.0.id', $numbered->id)
+            ->assertJsonPath('data.0.total', '118.00');
+        $this->getJson('/api/v1/billing/electronic-documents?status=draft')->assertOk()
+            ->assertJsonPath('meta.total', 1)->assertJsonPath('data.0.id', $draft->id);
+        $this->getJson('/api/v1/billing/electronic-documents?search=Cliente%20Navegaci%C3%B3n&document_type=boleta&environment=testing&context=unspecified')->assertOk()
+            ->assertJsonPath('meta.total', 3);
+        $this->getJson('/api/v1/billing/electronic-documents?date_from=2099-01-01')->assertOk()
+            ->assertJsonPath('meta.total', 0);
+        $generatedDate = now()->addDays(2)->toDateString();
+        $this->getJson('/api/v1/billing/electronic-documents?date_from='.$generatedDate.'&date_to='.$generatedDate)->assertOk()
+            ->assertJsonPath('meta.total', 1)->assertJsonPath('data.0.id', $numbered->id);
+        $pending = $this->getJson('/api/v1/billing/orders')->assertOk()->assertJsonPath('meta.total', 2);
+        $this->assertEqualsCanonicalizing([$order->id, $unprepared->id], array_column($pending->json('data'), 'id'));
+        $this->assertDatabaseCount('electronic_documents', 3);
+        $this->assertDatabaseCount('electronic_document_attempts', 0);
+        $this->assertDatabaseCount('electronic_receipt_summaries', 0);
+    }
+
     public function test_billing_user_prepares_idempotent_historical_draft_and_can_correct_it_with_version_control(): void
     {
         $admin = User::factory()->create(['role' => 'admin', 'is_active' => true]);
