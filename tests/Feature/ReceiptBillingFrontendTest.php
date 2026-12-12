@@ -27,6 +27,11 @@ class ReceiptBillingFrontendTest extends TestCase
         $this->assertStringContainsString('/billing/orders', $inbox);
         $this->assertStringContainsString('current_page', $inbox);
         $this->assertStringContainsString('requested_not_issued', $inbox);
+        $this->assertStringContainsString("api.get('/billing/electronic-invoicing/status')", $inbox);
+        $this->assertStringContainsString('resend_of_id: qaEmailLatestDispatchId.value, confirmed: true', $inbox);
+        $this->assertStringContainsString('Confirmo solicitar un nuevo envío al destino indicado:', $inbox);
+        $this->assertStringContainsString('loadQaEmailHistory(qaEmailHistoryMeta.current_page + 1)', $inbox);
+        $this->assertStringContainsString('Reenvío confirmado del envío #{{ entry.resend_of_id }}', $inbox);
         $this->assertStringNotContainsString('emitir comprobante', mb_strtolower($inbox));
     }
 

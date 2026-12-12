@@ -169,6 +169,24 @@
                 <p v-if="draft.series && draft.document_number" class="rounded bg-blue-50 p-3 text-sm font-semibold text-blue-950">Numeración de prueba: <span class="whitespace-nowrap">{{ draft.series }}-{{ String(draft.document_number).padStart(8, '0') }}</span></p>
                 <Button v-if="draft.receipt_summary_id" label="Abrir resumen asociado" size="small" severity="secondary" outlined @click="openLinkedSummary(draft.receipt_summary_id)" />
                 <div v-if="draft.result_code || draft.result_message" class="rounded bg-slate-50 p-3 text-sm text-slate-800" role="status"><b>Resultado de comunicación:</b> {{ resultCodeLabel(draft.result_code) }}<p v-if="draft.result_message" class="mt-1">{{ displayResultMessage(draft.result_message) }}</p></div>
+                <section v-if="draft.files?.pdf && draft.files?.xml" class="space-y-3 rounded border border-cyan-200 bg-cyan-50 p-3">
+                  <h5 class="font-bold">Correo de comprobante de prueba</h5>
+                  <p class="text-sm">Solo QA local. Incluye el PDF de prueba y el XML individual; no incluye CDR ni resumen diario.</p>
+                  <p v-if="!qaEmailEnabled" class="text-sm text-amber-900" role="status">Envío deshabilitado o sin configuración QA.</p>
+                  <form v-else class="flex flex-wrap items-end gap-2" @submit.prevent="requestQaEmail">
+                    <label class="min-w-[220px] flex-1 text-sm font-semibold">Destinatario autorizado<select v-model="qaEmailRecipient" class="field mt-1" required><option value="">Selecciona destinatario</option><option v-for="address in qaEmailRecipients" :key="address" :value="address">{{ address }}</option></select></label>
+                    <label class="flex items-start gap-2 text-sm"><input v-model="qaEmailConfirmed" type="checkbox" class="mt-1"><span>{{ qaEmailLatestDispatchId ? 'Confirmo solicitar un nuevo envío al destino indicado:' : 'Confirmo enviar al destino indicado:' }} <b>{{ qaEmailRecipient || 'ninguno' }}</b>.</span></label>
+                    <Button type="submit" :label="qaEmailLatestDispatchId ? 'Confirmar reenvío de prueba' : 'Enviar correo de prueba'" :disabled="documentBusy || qaEmailBusy || !qaEmailConfirmed || !qaEmailRecipient || ['pending', 'processing'].includes(qaEmailLatestStatus)" />
+                  </form>
+                  <Button label="Actualizar historial" size="small" outlined :disabled="qaEmailBusy" @click="loadQaEmailHistory(1)" />
+                  <p v-if="qaEmailError" role="alert" class="text-sm text-red-800">{{ qaEmailError }}</p>
+                  <ol class="space-y-2"><li v-for="entry in qaEmailHistory" :key="entry.id" class="rounded bg-white p-2 text-sm"><b>{{ qaStatusLabel(entry.status) }}</b> · {{ entry.recipient }} · {{ formatDate(entry.created_at) }}<p v-if="entry.resend_of_id">Reenvío confirmado del envío #{{ entry.resend_of_id }}.</p><p v-if="entry.safe_error">{{ entry.safe_error }}</p></li></ol>
+                  <nav v-if="qaEmailHistoryMeta.last_page > 1" class="flex items-center justify-between text-sm" aria-label="Paginación del historial de correos QA">
+                    <Button label="Anterior" size="small" text :disabled="qaEmailBusy || qaEmailHistoryMeta.current_page <= 1" @click="loadQaEmailHistory(qaEmailHistoryMeta.current_page - 1)" />
+                    <span>Página {{ qaEmailHistoryMeta.current_page }} de {{ qaEmailHistoryMeta.last_page }} · {{ qaEmailHistoryMeta.total }} envíos</span>
+                    <Button label="Siguiente" size="small" text :disabled="qaEmailBusy || qaEmailHistoryMeta.current_page >= qaEmailHistoryMeta.last_page" @click="loadQaEmailHistory(qaEmailHistoryMeta.current_page + 1)" />
+                  </nav>
+                </section>
                 <p v-if="draft.amounts?.tax_profile_snapshot?.profile_context_label" class="rounded border border-amber-300 bg-amber-50 p-3 text-sm font-bold text-amber-950" role="status">{{ draft.amounts.tax_profile_snapshot.profile_context_label }} · generación permitida únicamente en staging con local-only; nunca transmitir ni consultar externamente.</p>
                 <p v-if="['uncertain', 'submitted'].includes(draft.status)" class="rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900" role="status">Beta no ofrece una consulta de estado para este envío síncrono. No se enviará otra solicitud desde esta pantalla; conserva la numeración y revisa el resultado por el canal Beta autorizado.</p>
                 <p v-if="draft.document_type === 'boleta'" class="rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900" role="status">La generación individual asigna y congela la numeración solo después de validar, firmar y almacenar el XML. Luego podrás incluir esta boleta en un resumen simulado. No hay comunicación externa ni CDR.</p>
@@ -270,6 +288,7 @@ const filters = reactive({ search: '', receipt_type: '', date_from: '', date_to:
 const rows = ref([]), pagination = ref({}), loading = ref(false), error = ref('');
 const detailOpen = ref(false), detailLoading = ref(false), detail = ref(null), detailError = ref('');
 const electronicEnabled = ref(false), documentBusy = ref(false), documentError = ref(''), draft = ref(null);
+const qaEmailEnabled = ref(false), qaEmailRecipients = ref([]), qaEmailRecipient = ref(''), qaEmailConfirmed = ref(false), qaEmailBusy = ref(false), qaEmailError = ref(''), qaEmailHistory = ref([]), qaEmailHistoryMeta = ref({ current_page: 1, last_page: 1, total: 0 }), qaEmailLatestDispatchId = ref(null), qaEmailLatestStatus = ref(null);
 const draftErrors = ref({}), draftBase = ref(null), emissionReadiness = ref(null), versionConflict = ref(false), conflictEdits = ref(null);
 const preparationKey = ref('');
 const pendingPreparationKeys = new Map();
@@ -603,9 +622,25 @@ async function fetchDraft(id) {
 }
 async function openDraft(id) {
   documentBusy.value = true; documentError.value = ''; draftErrors.value = {};
-  try { const result = await fetchDraft(id); setDraft(result.document); emissionReadiness.value = result.readiness; versionConflict.value = false; conflictEdits.value = null; await Promise.all([loadSpotAssessments(id), loadDocumentSpotAssessments(id)]); }
+  qaEmailEnabled.value = false; qaEmailRecipients.value = []; qaEmailRecipient.value = ''; qaEmailConfirmed.value = false; qaEmailError.value = ''; qaEmailHistory.value = []; qaEmailHistoryMeta.value = { current_page: 1, last_page: 1, total: 0 }; qaEmailLatestDispatchId.value = null; qaEmailLatestStatus.value = null;
+  try { const result = await fetchDraft(id); setDraft(result.document); emissionReadiness.value = result.readiness; versionConflict.value = false; conflictEdits.value = null; await Promise.all([loadSpotAssessments(id), loadDocumentSpotAssessments(id), loadQaEmailHistory()]); }
   catch (exception) { documentError.value = exception.response?.data?.message || 'No se pudo cargar el documento.'; }
   finally { documentBusy.value = false; }
+}
+function qaStatusLabel(value) { return ({ pending: 'Pendiente', processing: 'Procesando', accepted_by_transport: 'Aceptado por transporte; entrega no confirmada', failed: 'Fallido', uncertain: 'Incierto; sin reintento automático' })[value] || 'Estado no disponible'; }
+async function loadQaEmailHistory(page = 1) {
+  if (!draft.value) return;
+  qaEmailError.value = '';
+  try { const [status, history] = await Promise.all([api.get('/billing/electronic-invoicing/status'), api.get(`/billing/electronic-documents/${draft.value.id}/qa-email?page=${page}`)]); qaEmailEnabled.value = Boolean(status.data.data.qa_email_enabled); qaEmailRecipients.value = status.data.data.qa_email_recipients || []; qaEmailHistory.value = history.data.data || []; qaEmailHistoryMeta.value = history.data.meta || qaEmailHistoryMeta.value; if (page === 1) { qaEmailLatestDispatchId.value = qaEmailHistory.value[0]?.id ?? null; qaEmailLatestStatus.value = qaEmailHistory.value[0]?.status ?? null; } }
+  catch (exception) { qaEmailError.value = exception.response?.data?.message || 'No se pudo cargar el historial QA.'; }
+}
+async function requestQaEmail() {
+  if (!draft.value || qaEmailBusy.value || !qaEmailEnabled.value || !qaEmailConfirmed.value || !qaEmailRecipient.value) return;
+  qaEmailBusy.value = true; qaEmailError.value = '';
+  qaEmailConfirmed.value = false;
+  try { await api.post(`/billing/electronic-documents/${draft.value.id}/qa-email`, { recipient: qaEmailRecipient.value, request_key: randomKey(), resend_of_id: qaEmailLatestDispatchId.value, confirmed: true }); await loadQaEmailHistory(1); }
+  catch (exception) { qaEmailError.value = exception.response?.data?.message || 'No se pudo solicitar el correo; actualiza el historial antes de repetir.'; }
+  finally { qaEmailBusy.value = false; }
 }
 async function loadCurrentDraft() {
   if (!draft.value || !versionConflict.value || documentBusy.value) return;

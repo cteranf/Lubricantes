@@ -6,6 +6,8 @@ use App\Http\Controllers\Controller;
 use App\Http\Resources\ElectronicDocumentResource;
 use App\Models\ElectronicDocument;
 use App\Models\Order;
+use App\Services\BillingQaEmailPolicy;
+use App\Services\BillingQaEmailService;
 use App\Services\ElectronicDocumentEmissionService;
 use App\Services\ElectronicDocumentPdfRenderer;
 use App\Services\ElectronicDocumentService;
@@ -124,6 +126,8 @@ class BillingElectronicDocumentController extends Controller
             'commercial_enabled' => $this->documents->enabled(),
             'local_only' => $this->mode->stagingLocalOnly(),
             'external_transport_enabled' => ! $this->mode->blocksExternalTransport(),
+            'qa_email_enabled' => app(BillingQaEmailPolicy::class)->enabled(),
+            'qa_email_recipients' => app(BillingQaEmailPolicy::class)->enabled() ? config('electronic_invoicing.qa_email.recipients', []) : [],
         ]]);
     }
 
@@ -132,6 +136,28 @@ class BillingElectronicDocumentController extends Controller
         $document = ElectronicDocument::query()->with(['events.actor:id,name', 'attempts', 'receiptSummaryItem.summary:id,document_id'])->findOrFail($id);
 
         return response()->json(['data' => $this->documentPayload($document)]);
+    }
+
+    public function qaEmailHistory(int $id, BillingQaEmailService $emails)
+    {
+        $document = ElectronicDocument::query()->findOrFail($id);
+        $page = $emails->history($document);
+
+        return response()->json(['data' => $page->getCollection()->map(fn ($record) => $emails->present($record))->values(), 'meta' => ['current_page' => $page->currentPage(), 'last_page' => $page->lastPage(), 'total' => $page->total()]]);
+    }
+
+    public function sendQaEmail(Request $request, int $id, BillingQaEmailService $emails)
+    {
+        abort_if(array_diff(array_keys($request->all()), ['recipient', 'request_key', 'resend_of_id', 'confirmed', '_token']) !== [], 422, 'La solicitud contiene campos no permitidos.');
+        $data = $request->validate([
+            'recipient' => ['required', 'email:rfc', 'max:254'],
+            'request_key' => ['required', 'uuid'],
+            'resend_of_id' => ['nullable', 'integer', 'min:1'],
+            'confirmed' => ['required', 'accepted'],
+        ]);
+        $record = $emails->request(ElectronicDocument::query()->findOrFail($id), $request->user(), $data['recipient'], $data['request_key'], $data['resend_of_id'] ?? null);
+
+        return response()->json(['data' => $emails->present($record)], 202);
     }
 
     public function update(Request $request, int $id)

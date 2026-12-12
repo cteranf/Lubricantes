@@ -5,6 +5,12 @@ return [
     'enabled' => (bool) env('ELECTRONIC_INVOICING_ENABLED', false),
     // Allows existing local generation paths on staging only; independently blocks external transports.
     'local_only' => (bool) env('ELECTRONIC_INVOICING_LOCAL_ONLY', false),
+    'qa_email' => [
+        'enabled' => (bool) env('ELECTRONIC_INVOICING_QA_EMAIL_ENABLED', false),
+        'recipients' => array_values(array_filter(array_map('trim', explode(',', (string) env('ELECTRONIC_INVOICING_QA_EMAIL_RECIPIENTS', ''))))),
+        'queue_connection' => env('ELECTRONIC_INVOICING_QA_EMAIL_QUEUE_CONNECTION', 'database'),
+        'queue' => env('ELECTRONIC_INVOICING_QA_EMAIL_QUEUE', 'billing-qa-email'),
+    ],
     'sunat' => [
         // Fixed official beta endpoint; never accept a URL from an API request.
         'testing_endpoint' => 'https://e-beta.sunat.gob.pe/ol-ti-itcpfegem-beta/billService',

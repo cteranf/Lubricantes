@@ -170,6 +170,8 @@ Route::prefix('v1')->group(function () {
             Route::post('/orders/{order}/electronic-documents', [BillingElectronicDocumentController::class, 'prepare'])->name('electronic-documents.prepare');
             Route::get('/electronic-documents', [BillingElectronicDocumentController::class, 'index'])->name('electronic-documents.index');
             Route::get('/electronic-documents/{id}', [BillingElectronicDocumentController::class, 'show'])->whereNumber('id')->name('electronic-documents.show');
+            Route::get('/electronic-documents/{id}/qa-email', [BillingElectronicDocumentController::class, 'qaEmailHistory'])->whereNumber('id')->name('electronic-documents.qa-email.index');
+            Route::post('/electronic-documents/{id}/qa-email', [BillingElectronicDocumentController::class, 'sendQaEmail'])->whereNumber('id')->name('electronic-documents.qa-email.store');
             Route::get('/electronic-documents/{id}/readiness', [BillingElectronicDocumentController::class, 'readiness'])->whereNumber('id')->name('electronic-documents.readiness');
             Route::post('/electronic-documents/{id}/generate-local-services', [BillingElectronicDocumentController::class, 'generateLocalServices'])->whereNumber('id')->name('electronic-documents.generate-local-services');
             Route::get('/electronic-documents/{id}/service-spot-assessments', [BillingElectronicDocumentController::class, 'serviceSpotAssessments'])->whereNumber('id')->name('electronic-documents.service-spot-assessments');
