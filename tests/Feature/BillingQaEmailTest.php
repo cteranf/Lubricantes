@@ -14,13 +14,16 @@ use App\Models\Order;
 use App\Models\User;
 use App\Services\BillingQaEmailPolicy;
 use App\Services\BillingQaEmailService;
+use App\Services\ElectronicDocumentPdfRenderer;
 use App\Services\SunatXmlSignatureService;
+use Carbon\Carbon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\View;
 use Illuminate\Support\Str;
 use Laravel\Sanctum\Sanctum;
 use Tests\Support\SyntheticCertificate;
@@ -157,7 +160,7 @@ class BillingQaEmailTest extends TestCase
         $this->assertStringContainsString('SIMULACION', basename($job->pdf_path));
 
         app(ProcessBillingQaEmail::class, ['dispatchId' => $job->id])->handle(app(BillingQaEmailPolicy::class));
-        Mail::assertSent(BillingQaSimulationMail::class, function (BillingQaSimulationMail $mail) use ($document): bool {
+        Mail::assertSent(BillingQaSimulationMail::class, function (BillingQaSimulationMail $mail) use ($document, $job): bool {
             $mail->build();
             $this->assertCount(2, $mail->rawAttachments);
             $names = array_column($mail->rawAttachments, 'name');
@@ -167,6 +170,8 @@ class BillingQaEmailTest extends TestCase
             $pdfBytes = $attachments->get('SIMULACION-B001-00000001-PRUEBA.pdf')['data'];
             $xmlBytes = $attachments->get('SIMULACION-B001-00000001.xml')['data'];
             $this->assertStringStartsWith('%PDF-', $pdfBytes);
+            $this->assertSame(Storage::disk('local')->get($job->pdf_path), $pdfBytes);
+            $this->assertSame($job->pdf_sha256, hash('sha256', $pdfBytes));
             $this->assertSame(Storage::disk('local')->get($document->xml_path), $xmlBytes);
             $signed = new \DOMDocument;
             $this->assertTrue($signed->loadXML($xmlBytes, LIBXML_NONET));
@@ -182,6 +187,96 @@ class BillingQaEmailTest extends TestCase
         app(ProcessBillingQaEmail::class, ['dispatchId' => $job->id])->handle(app(BillingQaEmailPolicy::class));
         Mail::assertSent(BillingQaSimulationMail::class, 1);
         $this->assertSame(3, $job->fresh()->events()->count());
+    }
+
+    public function test_pdf_rendering_separates_document_and_communication_state_for_current_summary_result(): void
+    {
+        $document = $this->eligibleReceipt();
+        config(['app.timezone' => 'America/Lima']);
+        Carbon::setTestNow(Carbon::parse('2026-12-13 15:00:00', 'UTC'));
+        $rendered = [];
+        View::composer('electronic-invoices.testing-invoice', function ($view) use (&$rendered): void {
+            $rendered = $view->getData();
+        });
+
+        try {
+            $render = function () use ($document): string {
+                return app(ElectronicDocumentPdfRenderer::class)->renderTestingInvoice($document->fresh());
+            };
+
+            $pdf = $render();
+            $this->assertStringStartsWith('%PDF-', $pdf);
+            $this->assertSame('Incluido en un resumen; resultado de comunicación indicado por separado', $rendered['statusLabel']);
+            $this->assertSame('Aceptación simulada LOCAL-SIM; no es aceptación SUNAT', $rendered['communicationLabel']);
+            $this->assertSame('2026-12-13 10:00:00 -05:00 (America/Lima)', $rendered['renderedAtLabel']);
+            $this->assertNotSame($rendered['renderedAtLabel'], $rendered['documentIssuedAtLabel']);
+            $this->assertSame('118.00', $rendered['amounts']['total']);
+
+            $dispatch = $this->requestDispatch($document);
+            $this->assertSame('Aceptación simulada LOCAL-SIM; no es aceptación SUNAT', $rendered['communicationLabel']);
+            $preparedPdf = Storage::disk('local')->get($dispatch->pdf_path);
+            $this->assertSame($dispatch->pdf_sha256, hash('sha256', $preparedPdf));
+
+            // The authorized download calls the same renderer and therefore uses the same status criterion.
+            $download = $this->get('/api/v1/billing/electronic-documents/'.$document->id.'/files/pdf')->assertOk();
+            $this->assertStringStartsWith('%PDF-', $download->getContent());
+            $this->assertSame('Aceptación simulada LOCAL-SIM; no es aceptación SUNAT', $rendered['communicationLabel']);
+
+            $summary = $document->receiptSummaryItem->summary;
+            $item = $document->receiptSummaryItem;
+            $cases = [
+                ['reported', 'simulated_accepted_observed', 'accepted_observed', 'simulated_accepted_observed', 'Aceptación simulada LOCAL-SIM con observaciones; no es aceptación SUNAT'],
+                ['summary_pending', 'simulated_processing_pending', 'ticket_pending', 'simulated_pending', 'Procesamiento simulado pendiente (LOCAL-SIM)'],
+                ['summary_failed', 'simulated_soap_fault', 'soap_fault', 'simulated_soap_fault', 'Resultado incierto o fallido en LOCAL-SIM; requiere revisión'],
+                ['summary_rejected', 'simulated_rejected', 'rejected', 'simulated_rejected', 'Resultado rechazado en LOCAL-SIM; no es un rechazo de SUNAT'],
+                ['summary_uncertain', 'simulated_timeout_uncertain', 'uncertain', 'simulated_timeout', 'Resultado incierto o fallido en LOCAL-SIM; requiere revisión'],
+            ];
+            foreach ($cases as [$documentStatus, $summaryStatus, $communicationStatus, $itemStatus, $expectedCommunication]) {
+                $document->forceFill(['status' => $documentStatus])->save();
+                $summary->update(['status' => $summaryStatus, 'communication_status' => $communicationStatus]);
+                $item->update(['result_status' => $itemStatus]);
+                $render();
+                $this->assertSame($expectedCommunication, $rendered['communicationLabel']);
+                if (in_array($communicationStatus, ['rejected', 'uncertain'], true)) {
+                    $this->assertStringNotContainsString('Aceptación simulada', $rendered['communicationLabel']);
+                }
+            }
+
+            // A reported document without a matching persisted summary result must not be labelled accepted or pending.
+            $document->forceFill(['status' => 'reported'])->save();
+            $summary->update(['status' => 'simulated_accepted', 'communication_status' => 'accepted']);
+            $item->update(['result_status' => 'simulated_rejected']);
+            $render();
+            $this->assertSame('Resultado de comunicación no disponible', $rendered['communicationLabel']);
+
+            // A generated-only receipt remains distinct even if inconsistent legacy linkage exists.
+            $document->forceFill(['status' => 'locally_generated'])->save();
+            $render();
+            $this->assertSame('Generado y validado localmente; no transmitido ni aceptado por SUNAT', $rendered['statusLabel']);
+            $this->assertSame('Resultado de comunicación no disponible', $rendered['communicationLabel']);
+
+            // Persisted Beta metadata is rendered separately; no CDR means no acceptance claim.
+            $document->forceFill(['status' => 'summary_pending', 'cdr_path' => null])->save();
+            $summary->update([
+                'snapshot' => ['communication_mode' => 'sunat_beta'], 'status' => 'beta_processing_pending',
+                'communication_status' => 'ticket_pending', 'local_simulation_id' => null, 'external_ticket' => 'SYNTHETIC-TICKET-ONLY',
+            ]);
+            $item->update(['result_status' => 'beta_ticket_pending']);
+            $render();
+            $this->assertSame('Ticket SUNAT Beta; procesamiento pendiente', $rendered['communicationLabel']);
+
+            $document->forceFill(['status' => 'reported'])->save();
+            $summary->update(['status' => 'beta_accepted', 'communication_status' => 'accepted']);
+            $item->update(['result_status' => 'beta_accepted']);
+            $render();
+            $this->assertSame('Resultado de comunicación no disponible', $rendered['communicationLabel']);
+
+            $summary->update(['snapshot' => ['communication_mode' => 'unknown-mode']]);
+            $render();
+            $this->assertSame('Resultado de comunicación no disponible', $rendered['communicationLabel']);
+        } finally {
+            Carbon::setTestNow();
+        }
     }
 
     public function test_worker_revalidates_policy_configuration_document_and_attachment_hashes_before_mail(): void
