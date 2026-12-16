@@ -12,6 +12,7 @@ use App\Models\ElectronicReceiptSummaryItem;
 use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\User;
+use App\Services\BillingQaEmailPolicy;
 use App\Services\DirectSunatGateway;
 use App\Services\ElectronicDocumentJobOutboxPublisher;
 use App\Services\ElectronicDocumentSpotAssessmentService;
@@ -124,6 +125,134 @@ class ElectronicServiceUblLocalGenerationTest extends TestCase
                 $this->assertSame(1, $issued->fresh()->events()->where('event_type', 'numbered_and_frozen')->count());
             }
         }
+    }
+
+    public function test_product_only_invoice_has_explicit_local_only_generation_and_no_external_side_effects(): void
+    {
+        $this->app->detectEnvironment(static fn (): string => 'staging');
+        config(['electronic_invoicing.local_only' => true]);
+        $actor = User::factory()->create(['role' => 'billing', 'is_active' => true]);
+        Sanctum::actingAs($actor);
+        $document = $this->eligibleProductInvoiceDocument();
+
+        $readiness = $this->getJson("/api/v1/billing/electronic-documents/{$document->id}/readiness")
+            ->assertOk()->assertJsonPath('data.local_only', true)
+            ->assertJsonPath('data.external_transport_enabled', false)
+            ->assertJsonPath('data.local_product_invoice_generation.ready', true)
+            ->assertJsonPath('data.ready', false);
+        $this->assertContains('synthetic_qa_profile_external_transport_blocked', $readiness->json('data.blocking_reasons'));
+        $this->postJson("/api/v1/billing/electronic-documents/{$document->id}/issue", ['version' => 1])
+            ->assertStatus(409)->assertSee('modo local-only');
+        $this->assertDraftUnnumbered($document);
+
+        $response = $this->postJson("/api/v1/billing/electronic-documents/{$document->id}/generate-local-product-invoice", ['version' => 1])
+            ->assertAccepted()->assertJsonPath('message', 'Factura de prueba generada, firmada y validada localmente. No fue enviada a SUNAT ni representa aceptación.')
+            ->assertJsonPath('data.status', 'locally_generated')
+            ->assertJsonPath('data.result_code', 'LOCAL_PRODUCT_INVOICE_XML_SIGNED_XSD_VALIDATED')
+            ->assertJsonPath('data.files.xml', true)->assertJsonPath('data.files.archive', true)->assertJsonPath('data.files.pdf', true)
+            ->assertJsonPath('data.amounts.tax_profile_snapshot.profile_context', 'synthetic_qa');
+        $issued = $document->fresh();
+        $xml = Storage::disk('local')->get($issued->xml_path);
+        $this->assertSame(hash('sha256', $xml), $issued->xml_hash);
+        $this->assertStringContainsString('Producto histórico de prueba', $xml);
+        $dom = new \DOMDocument;
+        $dom->resolveExternals = false;
+        $dom->substituteEntities = false;
+        $this->assertTrue($dom->loadXML($xml, LIBXML_NONET));
+        $this->assertTrue(app(SunatSchemaBundle::class)->validate($dom));
+        $this->assertSame(0, $issued->attempts()->count());
+        $this->assertDatabaseCount('electronic_document_outbox', 0);
+        $this->assertSame(0, ElectronicReceiptSummaryItem::query()->where('electronic_document_id', $issued->id)->count());
+        $this->assertSame(1, $issued->events()->where('event_type', 'numbered_and_frozen')->count());
+        $this->assertSame(1, $issued->events()->where('event_type', 'local_product_invoice_ubl_generated')->count());
+        $this->assertSame('F001', $issued->series);
+        $this->assertSame(1, (int) $issued->document_number);
+        $this->assertSame($document->seller_snapshot, $response->json('data.seller'));
+        $this->assertSame($document->recipient_snapshot, $response->json('data.recipient'));
+        $this->assertSame($document->lines_snapshot, $response->json('data.lines'));
+        $this->assertSame($document->amounts_snapshot, $response->json('data.amounts'));
+
+        $xmlDownload = $this->get("/api/v1/billing/electronic-documents/{$issued->id}/files/xml")->assertOk();
+        $this->assertStringContainsString('private', $xmlDownload->headers->get('Cache-Control'));
+        $this->assertStringContainsString('no-store', $xmlDownload->headers->get('Cache-Control'));
+        $archiveDownload = $this->get("/api/v1/billing/electronic-documents/{$issued->id}/files/archive")->assertOk();
+        $this->assertStringContainsString('private', $archiveDownload->headers->get('Cache-Control'));
+        $this->assertStringContainsString('no-store', $archiveDownload->headers->get('Cache-Control'));
+        $this->get("/api/v1/billing/electronic-documents/{$issued->id}/files/pdf")->assertOk()->assertHeader('Content-Type', 'application/pdf');
+
+        config([
+            'electronic_invoicing.qa_email.enabled' => true,
+            'electronic_invoicing.qa_email.recipients' => ['qa-invoice@example.test'],
+        ]);
+        $this->assertTrue(app(BillingQaEmailPolicy::class)->enabled());
+        app(BillingQaEmailPolicy::class)->assertEligible($issued, 'qa-invoice@example.test');
+
+        $retry = $this->postJson("/api/v1/billing/electronic-documents/{$issued->id}/generate-local-product-invoice", ['version' => 1])
+            ->assertAccepted()->assertJsonPath('data.document_number', 1);
+        $this->assertSame($response->json('data.xml_hash'), $retry->json('data.xml_hash'));
+        $this->assertSame(1, $issued->fresh()->events()->where('event_type', 'numbered_and_frozen')->count());
+        $this->assertSame(0, ElectronicDocumentAttempt::query()->count());
+        Http::assertNothingSent();
+    }
+
+    public function test_product_invoice_local_route_rejects_non_staging_non_local_only_and_unauthorized_users(): void
+    {
+        $document = $this->eligibleProductInvoiceDocument();
+        Sanctum::actingAs(User::factory()->create(['role' => 'billing', 'is_active' => true]));
+        config(['electronic_invoicing.local_only' => true]);
+        $this->postJson("/api/v1/billing/electronic-documents/{$document->id}/generate-local-product-invoice", ['version' => 1])->assertStatus(409);
+        $this->assertDraftUnnumbered($document);
+
+        $this->app->detectEnvironment(static fn (): string => 'staging');
+        config(['electronic_invoicing.local_only' => false]);
+        $this->postJson("/api/v1/billing/electronic-documents/{$document->id}/generate-local-product-invoice", ['version' => 1])->assertStatus(409);
+        $this->assertDraftUnnumbered($document);
+
+        config(['electronic_invoicing.local_only' => true]);
+        Sanctum::actingAs(User::factory()->create(['role' => 'admin', 'is_active' => true]));
+        $this->postJson("/api/v1/billing/electronic-documents/{$document->id}/generate-local-product-invoice", ['version' => 1])->assertForbidden();
+        $this->assertDraftUnnumbered($document);
+        $this->app->detectEnvironment(static fn (): string => 'testing');
+    }
+
+    public function test_product_invoice_local_failures_do_not_consume_number_or_leave_usable_files(): void
+    {
+        $actor = User::factory()->create(['role' => 'billing', 'is_active' => true]);
+        Sanctum::actingAs($actor);
+        $this->app->detectEnvironment(static fn (): string => 'staging');
+        config(['electronic_invoicing.local_only' => true]);
+
+        $badSchema = $this->eligibleProductInvoiceDocument();
+        config(['electronic_invoicing.sunat.invoice_xsd' => resource_path('missing-product-invoice-xsd.xsd')]);
+        $this->postJson("/api/v1/billing/electronic-documents/{$badSchema->id}/generate-local-product-invoice", ['version' => 1])->assertStatus(409);
+        $this->assertDraftUnnumbered($badSchema);
+
+        config(['electronic_invoicing.sunat.invoice_xsd' => resource_path('sunat/xsd/Archivos XSD/2.1/maindoc/UBL-Invoice-2.1.xsd')]);
+        $badSignature = $this->eligibleProductInvoiceDocument();
+        $signer = \Mockery::mock(SunatXmlSignatureService::class);
+        $signer->shouldReceive('signAndVerify')->once()->andThrow(new \RuntimeException('synthetic signature failure'));
+        $this->app->instance(SunatXmlSignatureService::class, $signer);
+        $this->app->forgetInstance(ElectronicReceiptIssuanceService::class);
+        try {
+            app(ElectronicReceiptIssuanceService::class)->generateProductInvoiceLocally($badSignature, $actor, 1);
+            $this->fail('A signing failure must abort local product invoice generation.');
+        } catch (\RuntimeException $exception) {
+            $this->assertSame('synthetic signature failure', $exception->getMessage());
+        }
+        $this->assertDraftUnnumbered($badSignature);
+        $this->app->forgetInstance(SunatXmlSignatureService::class);
+        $this->app->forgetInstance(ElectronicReceiptIssuanceService::class);
+
+        $badStorage = $this->eligibleProductInvoiceDocument();
+        $collision = 'electronic-invoices/documents/'.$badStorage->id.'/F001-00000001.xml';
+        Storage::disk('local')->makeDirectory($collision);
+        $this->postJson("/api/v1/billing/electronic-documents/{$badStorage->id}/generate-local-product-invoice", ['version' => 1])->assertServerError();
+        $this->assertDraftUnnumbered($badStorage);
+        $this->assertSame([], Storage::disk('local')->files($collision));
+        $this->assertSame(0, ElectronicDocumentAttempt::query()->count());
+        $this->assertDatabaseCount('electronic_document_outbox', 0);
+        $this->assertSame(0, DB::table('electronic_document_series')->count());
+        $this->app->detectEnvironment(static fn (): string => 'testing');
     }
 
     public function test_local_service_generation_does_not_depend_on_or_change_the_transport_switch(): void
@@ -471,6 +600,34 @@ class ElectronicServiceUblLocalGenerationTest extends TestCase
         ]);
 
         return $document;
+    }
+
+    private function eligibleProductInvoiceDocument(): ElectronicDocument
+    {
+        $document = $this->eligibleDocument('factura');
+        $item = OrderItem::query()->where('order_id', $document->order_id)->firstOrFail();
+        $item->forceFill([
+            'line_type' => 'product', 'service_id' => null, 'product_id' => null,
+            'product_name' => 'Producto histórico de prueba', 'line_name_snapshot' => 'Producto histórico de prueba',
+            'line_code_snapshot' => 'QA-PROD-HIST', 'service_unit_code_snapshot' => null,
+            'service_quantity_nature_snapshot' => null,
+        ])->save();
+        $lines = $document->lines_snapshot;
+        $lines['items'][0] = [
+            'order_item_id' => $item->id, 'line_type' => 'product', 'name' => 'Producto histórico de prueba',
+            'code' => 'QA-PROD-HIST', 'sku' => 'QA-PROD-HIST', 'quantity' => 1,
+            'regular_unit_price' => '118.00', 'unit_price' => '118.00', 'subtotal' => '118.00',
+            'tax' => ['calculation_status' => 'complete', 'tax_affectation' => ['code' => '10'], 'base' => '100.00', 'tax' => '18.00'],
+        ];
+        $amounts = $document->amounts_snapshot;
+        $amounts['tax_profile_snapshot'] = [
+            ...$amounts['tax_profile_snapshot'],
+            'profile_context' => 'synthetic_qa',
+            'profile_context_label' => 'ESCENARIO SINTÉTICO QA — NO ES DECLARACIÓN TRIBUTARIA REAL',
+        ];
+        $document->forceFill(['lines_snapshot' => $lines, 'amounts_snapshot' => $amounts])->save();
+
+        return $document->fresh();
     }
 
     private function recordGlobalAssessment(ElectronicDocument $document, User $actor, string $outcome): void

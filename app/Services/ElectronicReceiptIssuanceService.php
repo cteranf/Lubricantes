@@ -33,7 +33,7 @@ class ElectronicReceiptIssuanceService
         abort_unless($candidate->document_type === 'boleta', 409, 'Esta operación solo genera boletas.');
         $this->syntheticProfiles->assertDocumentLocalGenerationAllowed($candidate, $candidate->order);
 
-        return $this->generate($candidate, $actor, $expectedVersion, false);
+        return $this->generate($candidate, $actor, $expectedVersion, 'receipt');
     }
 
     public function generateServicesLocally(ElectronicDocument $candidate, User $actor, int $expectedVersion): ElectronicDocument
@@ -44,29 +44,50 @@ class ElectronicReceiptIssuanceService
         abort_unless(collect(data_get($candidate->lines_snapshot, 'items', []))->contains(fn (array $line): bool => ($line['line_type'] ?? 'product') === 'service'), 409, 'Esta acción requiere al menos una línea de servicio.');
         $this->syntheticProfiles->assertDocumentLocalGenerationAllowed($candidate, $candidate->order);
 
-        return $this->generate($candidate, $actor, $expectedVersion, true);
+        return $this->generate($candidate, $actor, $expectedVersion, 'services');
     }
 
-    private function generate(ElectronicDocument $candidate, User $actor, int $expectedVersion, bool $servicesLocally): ElectronicDocument
+    public function generateProductInvoiceLocally(ElectronicDocument $candidate, User $actor, int $expectedVersion): ElectronicDocument
     {
+        abort_unless((bool) config('electronic_invoicing.enabled'), 409, 'La facturación electrónica no está habilitada comercialmente.');
+        abort_unless($this->mode->stagingLocalOnly(), 409, 'La factura local de productos solo se genera en staging con modo local-only activo.');
+        abort_unless($candidate->document_type === 'factura', 409, 'Esta acción solo genera facturas de prueba.');
+        abort_if(collect(data_get($candidate->lines_snapshot, 'items', []))->isEmpty()
+            || collect(data_get($candidate->lines_snapshot, 'items', []))->contains(fn (array $line): bool => ($line['line_type'] ?? 'product') !== 'product'),
+            409, 'Esta acción solo admite facturas compuestas exclusivamente por productos.');
+        $this->syntheticProfiles->assertDocumentLocalGenerationAllowed($candidate, $candidate->order);
+
+        return $this->generate($candidate, $actor, $expectedVersion, 'product_invoice');
+    }
+
+    private function generate(ElectronicDocument $candidate, User $actor, int $expectedVersion, string $generationMode): ElectronicDocument
+    {
+        $servicesLocally = $generationMode === 'services';
+        $productInvoiceLocally = $generationMode === 'product_invoice';
         $createdFiles = [];
         try {
-            return DB::connection($candidate->getConnectionName())->transaction(function () use ($candidate, $actor, $expectedVersion, $servicesLocally, &$createdFiles): ElectronicDocument {
+            return DB::connection($candidate->getConnectionName())->transaction(function () use ($candidate, $actor, $expectedVersion, $servicesLocally, $productInvoiceLocally, &$createdFiles): ElectronicDocument {
                 $order = Order::query()->whereKey($candidate->order_id)->lockForUpdate()->firstOrFail();
                 $document = ElectronicDocument::query()->whereKey($candidate->id)->lockForUpdate()->firstOrFail();
+                abort_unless(! $productInvoiceLocally || $this->mode->stagingLocalOnly(), 409, 'La factura local de productos requiere staging con modo local-only.');
                 $this->syntheticProfiles->assertDocumentLocalGenerationAllowed($document, $order);
                 abort_unless((int) $document->order_id === (int) $order->id
-                    && ($servicesLocally ? in_array($document->document_type, ['factura', 'boleta'], true) : $document->document_type === 'boleta'),
-                    409, 'El documento ya no corresponde al pedido solicitado.');
+                    && ($servicesLocally
+                        ? in_array($document->document_type, ['factura', 'boleta'], true)
+                        : ($productInvoiceLocally ? $document->document_type === 'factura' : $document->document_type === 'boleta')),
+                    409, 'El documento ya no corresponde al recorrido solicitado.');
                 $serviceLines = collect(data_get($document->lines_snapshot, 'items', []))->contains(fn (array $line): bool => ($line['line_type'] ?? 'product') === 'service');
                 abort_if($serviceLines && ! $servicesLocally, 409, 'Las líneas de servicio solo se generan mediante la acción local dedicada; no se comunican a SUNAT ni a resúmenes.');
-                $completedStatus = $servicesLocally ? 'locally_generated' : 'ready_for_summary';
+                abort_if($productInvoiceLocally && ($document->document_type !== 'factura' || $serviceLines
+                    || collect(data_get($document->lines_snapshot, 'items', []))->isEmpty()), 409,
+                    'La generación local de factura requiere líneas de producto y no admite servicios.');
+                $completedStatus = $servicesLocally || $productInvoiceLocally ? 'locally_generated' : 'ready_for_summary';
                 if ($document->status === $completedStatus && filled($document->xml_path) && Storage::disk('local')->exists($document->xml_path)) {
                     return $document->load(['events.actor:id,name', 'attempts']);
                 }
-                abort_unless($document->status === 'draft', 409, 'La boleta ya no es un borrador editable.');
-                abort_if($document->attempts()->exists(), 409, 'La boleta ya tiene un intento de comunicación.');
-                abort_unless((int) $document->version === $expectedVersion, 409, 'El borrador cambió. Carga la versión vigente antes de generar la boleta.');
+                abort_unless($document->status === 'draft', 409, 'El documento ya no es un borrador editable.');
+                abort_if($document->attempts()->exists(), 409, 'El documento ya tiene un intento de comunicación.');
+                abort_unless((int) $document->version === $expectedVersion, 409, 'El borrador cambió. Carga la versión vigente antes de generar.');
 
                 $siblings = ElectronicDocument::query()->where('order_id', $order->id)->whereKeyNot($document->id)->orderBy('id')->lockForUpdate()->get(['id', 'status']);
                 $siblingIds = $siblings->modelKeys();
@@ -114,7 +135,7 @@ class ElectronicReceiptIssuanceService
                 }
                 $settings = ElectronicInvoiceSetting::query()->where('singleton_key', 'primary')->lockForUpdate()->first();
                 abort_unless(($settings?->environment ?? 'testing') === 'testing'
-                    && ($servicesLocally || ($settings?->connection_type ?? 'direct_sunat') === 'direct_sunat'),
+                    && ($servicesLocally || $productInvoiceLocally || ($settings?->connection_type ?? 'direct_sunat') === 'direct_sunat'),
                     409, 'La generación local solo admite configuración de pruebas.');
                 abort_unless($settings && filled($settings->certificate_path) && Storage::disk('local')->exists($settings->certificate_path)
                     && $settings->certificate_expires_at?->isFuture() === true, 409, 'Configura un certificado vigente en almacenamiento privado antes de generar el documento.');
@@ -192,15 +213,17 @@ class ElectronicReceiptIssuanceService
                 $document->xml_path = $xmlPath;
                 $document->zip_path = $zipPath;
                 $document->xml_hash = hash('sha256', $xml);
-                $document->status = $servicesLocally ? 'locally_generated' : 'ready_for_summary';
-                $document->result_code = $servicesLocally ? 'LOCAL_SERVICE_XML_SIGNED_XSD_VALIDATED' : 'LOCAL_XML_SIGNED_XSD_VALIDATED';
-                $document->result_message = $servicesLocally
+                $document->status = $completedStatus;
+                $document->result_code = $servicesLocally
+                    ? 'LOCAL_SERVICE_XML_SIGNED_XSD_VALIDATED'
+                    : ($productInvoiceLocally ? 'LOCAL_PRODUCT_INVOICE_XML_SIGNED_XSD_VALIDATED' : 'LOCAL_XML_SIGNED_XSD_VALIDATED');
+                $document->result_message = $servicesLocally || $productInvoiceLocally
                     ? 'Documento generado, firmado y validado localmente. No se creó intento ni envío; no es aceptación de SUNAT.'
                     : 'Documento individual firmado y validado localmente. Aún no fue incluido ni comunicado mediante un resumen.';
                 $document->save();
                 ElectronicDocumentEvent::query()->create([
                     'electronic_document_id' => $document->id, 'actor_id' => $actor->id,
-                    'event_type' => $servicesLocally ? 'local_service_ubl_generated' : 'local_xml_generated', 'version_from' => $document->version,
+                    'event_type' => $servicesLocally ? 'local_service_ubl_generated' : ($productInvoiceLocally ? 'local_product_invoice_ubl_generated' : 'local_xml_generated'), 'version_from' => $document->version,
                     'version_to' => $document->version, 'changed_fields' => ['xml_path', 'zip_path', 'xml_hash', 'status'], 'created_at' => now(),
                 ]);
 

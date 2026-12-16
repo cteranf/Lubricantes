@@ -230,6 +230,21 @@ class BillingElectronicDocumentController extends Controller
         ], 202);
     }
 
+    public function generateLocalProductInvoice(Request $request, int $id)
+    {
+        abort_unless($request->user()?->isBilling() === true && $request->user()?->is_active, 403, 'Solo Facturación activa puede generar facturas locales.');
+        abort_unless($this->documents->enabled(), 409, 'La facturación electrónica no está habilitada comercialmente.');
+        abort_unless($this->mode->stagingLocalOnly(), 409, 'La factura local de productos requiere staging con modo local-only activo.');
+        abort_if(array_diff(array_keys($request->all()), ['version', '_token']) !== [], 422, 'La solicitud contiene campos no permitidos.');
+        $data = $request->validate(['version' => ['required', 'integer', 'min:1']]);
+        $document = $this->receipts->generateProductInvoiceLocally(ElectronicDocument::query()->findOrFail($id), $request->user(), (int) $data['version']);
+
+        return response()->json([
+            'message' => 'Factura de prueba generada, firmada y validada localmente. No fue enviada a SUNAT ni representa aceptación.',
+            'data' => $this->documentPayload($document),
+        ], 202);
+    }
+
     public function serviceSpotAssessments(Request $request, int $id)
     {
         abort_unless($request->user()?->isBilling() === true && $request->user()?->is_active, 403, 'Solo Facturación activa puede consultar evaluaciones SPOT.');
@@ -357,12 +372,16 @@ class BillingElectronicDocumentController extends Controller
         $serviceLocal = collect(data_get($document->lines_snapshot, 'items', []))->contains(fn (array $line): bool => ($line['line_type'] ?? 'product') === 'service')
             ? $this->serviceLocalEligibility->readiness($document, $document->order)
             : ['ready' => false, 'blocking_reasons' => ['service_line_required']];
+        $productInvoiceLocal = $document->document_type === 'factura'
+            ? $this->serviceLocalEligibility->productInvoiceReadiness($document, $document->order)
+            : ['ready' => false, 'blocking_reasons' => ['product_invoice_document_type_required']];
 
         return [
             'status' => $document->status,
             'version' => (int) $document->version,
             ...$this->emissions->readiness($document),
             'local_service_generation' => $serviceLocal,
+            'local_product_invoice_generation' => $productInvoiceLocal,
             'local_only' => $this->mode->stagingLocalOnly(),
             'external_transport_enabled' => ! $this->mode->blocksExternalTransport(),
         ];

@@ -90,12 +90,43 @@ class ElectronicServiceUblLocalEligibility
     public function readiness(ElectronicDocument $document, Order $order): array
     {
         $reasons = $this->reasons($document, $order);
+        $reasons = $this->appendLocalRuntimeReasons($document, $order, $reasons, false);
+
+        return ['ready' => $reasons === [], 'blocking_reasons' => $reasons];
+    }
+
+    /** Readiness for product-only invoices; this is deliberately narrower than service UBL. */
+    public function productInvoiceReadiness(ElectronicDocument $document, Order $order): array
+    {
+        $items = data_get($document->lines_snapshot, 'items', []);
+        $reasons = $this->eligibility->reasons($document, $order);
+        if ($document->document_type !== 'factura') {
+            $reasons[] = 'product_invoice_document_type_required';
+        }
+        if ($items === []) {
+            $reasons[] = 'lines_missing';
+        }
+        foreach ($items as $item) {
+            if (($item['line_type'] ?? 'product') !== 'product') {
+                $reasons[] = 'product_invoice_products_only';
+                break;
+            }
+        }
+
+        $reasons = $this->appendLocalRuntimeReasons($document, $order, $reasons, true);
+
+        return ['ready' => $reasons === [], 'blocking_reasons' => $reasons];
+    }
+
+    /** @param array<int, string> $reasons @return array<int, string> */
+    private function appendLocalRuntimeReasons(ElectronicDocument $document, Order $order, array $reasons, bool $requireStagingLocalOnly): array
+    {
         $settings = ElectronicInvoiceSetting::query()->where('singleton_key', 'primary')->first();
         if (! (bool) config('electronic_invoicing.enabled')) {
             $reasons[] = 'commercial_module_disabled';
         }
-        if (! $this->mode->allowsLocalGeneration()) {
-            $reasons[] = 'test_environment_only';
+        if ($requireStagingLocalOnly ? ! $this->mode->stagingLocalOnly() : ! $this->mode->allowsLocalGeneration()) {
+            $reasons[] = $requireStagingLocalOnly ? 'staging_local_only_required' : 'test_environment_only';
         }
         if (! $this->syntheticProfiles->allowsDocumentLocalGeneration($document, $order)) {
             $reasons[] = 'synthetic_qa_local_generation_context_required';
@@ -117,9 +148,7 @@ class ElectronicServiceUblLocalEligibility
             $reasons[] = 'official_ubl_schema_missing_or_invalid';
         }
 
-        $reasons = array_values(array_unique($reasons));
-
-        return ['ready' => $reasons === [], 'blocking_reasons' => $reasons];
+        return array_values(array_unique($reasons));
     }
 
     private function amountsAreConsistent(ElectronicDocument $document, array $lines): bool

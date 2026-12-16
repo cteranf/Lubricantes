@@ -49,6 +49,10 @@ class ElectronicInvoicingFrontendTest extends TestCase
         $this->assertStringContainsString('loadCurrentDraft', $inbox);
         $this->assertStringContainsString('Confirmar emisión de prueba', $inbox);
         $this->assertStringContainsString('Generar boleta de prueba', $inbox);
+        $this->assertStringContainsString('Generar factura local de prueba', $inbox);
+        $this->assertStringContainsString('/generate-local-product-invoice', $inbox);
+        $this->assertStringContainsString('localProductInvoiceReadiness?.ready', $inbox);
+        $this->assertStringContainsString('Esta acción es exclusiva de staging local-only', $inbox);
         $this->assertStringContainsString('se congelarán los snapshots', mb_strtolower($inbox));
         $this->assertStringContainsString('Identificador LOCAL-SIM', $inbox);
         $this->assertStringContainsString('Ticket externo SUNAT', $inbox);
