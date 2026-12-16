@@ -54,4 +54,30 @@ La primera aplicación MySQL reprodujo el error 1059 de identificador demasiado 
 
 La prueba MySQL usa dos procesos PHP con una barrera de archivos: ambos registran su ID de conexión y esperan una liberación común. Al competir por un dispatch, ambos informaron conexiones distintas y la suma de invocaciones a `Mail::fake` fue uno; el envío quedó `accepted_by_transport` sin duplicar eventos. En dos solicitudes simultáneas con la misma clave, ambas recuperaron el mismo ID y persistió un dispatch, un evento inicial y una fila durable en `jobs`. La tercera prueba creó historial e intentó el rollback; se conservaron ambas tablas, el envío y su evento. El caso de incertidumbre simula posible aceptación antes de lanzar una excepción; la regresión SQLite confirmó estado `uncertain` y que la repetición del handler no vuelve a invocar el transporte.
 
-Los resultados MySQL corresponden exclusivamente a esa base local, creada y conservada como evidencia de esta ejecución; no se usó MariaDB. Todas las transmisiones emplearon `Mail::fake`, sin SMTP ni conexiones externas. La configuración del SMTP QA real y su recepción efectiva continúan sin verificarse. La revisión visual del formulario e historial de correo QA en escritorio y móvil también queda pendiente. En la base quedan filas y adjuntos sintéticos de las pruebas, incluidos intentos fallidos de los primeros ensayos; ningún worker quedó ejecutándose después de las pruebas.
+Los resultados MySQL corresponden exclusivamente a esa base local, creada y conservada como evidencia de esta ejecución; no se usó MariaDB. Todas las transmisiones emplearon `Mail::fake`, sin SMTP ni conexiones externas. La conexión SMTP de QA y la recepción en Gmail quedaron confirmadas por el propietario durante la validación manual descrita abajo; esto no valida todos los escenarios SMTP ni permite inferir la ejecución del cron. La revisión visual del formulario e historial de correo QA en escritorio y móvil también queda pendiente. En la base quedan filas y adjuntos sintéticos de las pruebas, incluidos intentos fallidos de los primeros ensayos; ningún worker quedó ejecutándose después de las pruebas.
+
+## Cierre manual QA — 2026-12-15
+
+Esta sección separa evidencia observada en la interfaz durante la sesión de QA de los resultados comunicados por el propietario. No se accedió a Hostinger para esta actualización, no se consultó su historial actual ni se enviaron correos nuevos.
+
+### Comprobante y nueva representación PDF
+
+El propietario identificó el comprobante `B001-00000001`, pedido `#2`, por S/ 118.00, asociado a `RC-20261209-1` con aceptación simulada `LOCAL-SIM`. El propietario confirmó la recepción de un correo con el PDF de prueba y el XML individual, sin CDR ni resumen. También informó que el historial conserva el envío original y un reenvío explícito enlazado al envío #1, y que ese reenvío fue aceptado por el transporte y recibido en Gmail.
+
+En la sesión de navegador QA del 2026-12-15 se comprobó el SHA desplegado reportado por el propietario (`0a0e59ffc6676db1f6fd756a5991ac7a0f2c3d1d`) y se descargó desde la acción **Representación PDF de prueba** una nueva representación; no se reutilizó el adjunto histórico del correo. Se inspeccionó el PDF de una página. Incluye:
+
+- B001-00000001, base gravada S/ 100.00, impuesto total S/ 18.00 y total S/ 118.00.
+- La marca “COPIA DE PRUEBA · NO ES UN COMPROBANTE VÁLIDO PARA EFECTOS TRIBUTARIOS”.
+- Estados separados: “Incluido en un resumen; resultado de comunicación indicado por separado” y “Aceptación simulada LOCAL-SIM; no es aceptación SUNAT”.
+- Fecha vigente al renderizar `2026-12-15 21:50:43 -05:00 (America/Lima)`, diferenciada de la emisión original `2026-12-09 21:16:48 -05:00 (America/Lima)`.
+- Sin la etiqueta errónea “pendiente de resumen”. La página completa se vio al ajustar al visor; al ampliar a 100% el visor requirió desplazamiento horizontal por el zoom, sin evidencia de contenido recortado en la página.
+
+La inspección en pantalla de Facturación mostró una entrada de correo: “Aceptado por transporte; entrega no confirmada”. La pantalla no expuso un desglose de intentos/eventos ni permitió verificar en esa sesión la existencia del reenvío informado por el propietario. La recepción en Gmail se registra como evidencia comunicada por el propietario, no como inferencia del estado `accepted_by_transport`.
+
+### Cola dedicada y cron
+
+El propietario informa que existe un cron dedicado a `billing-qa-email`. La recepción del correo, por sí sola, no demuestra que ese cron lo haya procesado. Antes de la recepción del correo original, el propietario compartió la salida de una ejecución manual puntual de `php artisan queue:work database --queue=billing-qa-email --once --tries=1 --timeout=120`, que terminó con `DONE` el 2026-12-13 a las 15:42. Por ello, esa recepción original no puede atribuirse al cron. No hay evidencia disponible aquí sobre qué mecanismo procesó el reenvío enlazado al envío #1, ni logs de ejecución del cron; su ejecución efectiva queda pendiente de corroboración.
+
+### Alcance y pendientes
+
+La revisión manual confirma únicamente la nueva representación PDF y los datos visibles indicados arriba. No valida emisión real, aceptación de SUNAT, producción, entrega de todos los correos, todos los escenarios SMTP/error ni todos los estados de cola. Tampoco se verificaron el cron en ejecución, el número completo de intentos/eventos del historial ni la atribución del reenvío al cron. La revisión responsive del formulario e historial de correo a 1280×900 y 390×844 sigue pendiente; no se declara aprobada por esta inspección del PDF en escritorio. No se repitieron pruebas, no se solicitó ningún envío y no se modificó Hostinger.
