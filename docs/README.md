@@ -4,6 +4,7 @@ La documentación de LubriStore reúne descripción funcional, contratos técnic
 
 ## Orientación general
 
+- [Instalación y preparación comercial](INSTALACION_Y_PREPARACION_COMERCIAL.md): requisitos, instalación, operación, actualización/recuperación, preparación de piloto y decisiones de venta pendientes. No autoriza despliegues ni afirma emisión fiscal real.
 - [Resumen funcional](RESUMEN_FUNCIONAL_LUBRISTORE.md): capacidades de negocio y contexto histórico. Algunas secciones anteriores al módulo de facturación electrónica están desactualizadas; consulta las fases 1–5 y el código actual para ese tema.
 - [Informe técnico](INFORME_TECNICO_LUBRISTORE.md): arquitectura, API, modelos, reglas y operación; contiene cortes históricos y debe leerse con sus fechas.
 - [Actualización PHP 8.5 / Laravel 13](ACTUALIZACION_PHP85_LARAVEL13.md): versión, adaptación, plataforma y evidencia de pruebas de esa actualización.
