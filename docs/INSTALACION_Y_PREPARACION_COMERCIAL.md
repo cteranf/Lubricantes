@@ -160,6 +160,10 @@ El comprador puede crear su propia cuenta desde `/register`, que usa `POST /api/
 
 Los datos de compradores pertenecen a esa instalación. No reutilices datos de otra cuenta, no asignes al cliente una cuenta por coincidencia de RUC/correo y no uses un registro público para probar permisos de personal.
 
+### Verificación automatizada del alta — 2026-12-27
+
+Se ejecutaron `FirstAdminBootstrapCommandTest`, `UserAdministrationTest`, `AdminUsersFrontendTest`, `BusinessProfileTest` y `BusinessProfileFrontendTest`: **36 pruebas y 315 assertions aprobadas** en PHP 8.5.13 con SQLite `:memory:`. Cubren el bootstrap protegido del primer administrador, el registro público limitado a `customer` con verificación de correo, administración de usuarios y permisos, y lectura/actualización del perfil del negocio. Se usó configuración de prueba explícita con correo `log`, sin Hostinger ni transporte externo. El bootstrap indicado por el `phpunit.xml` no pudo abrirse desde este runtime; las clases se corrieron con `--no-configuration` y variables de proceso aisladas. No se editó el XML ni se debilitaron las guardas. Esto valida los contratos automatizados, no la entrega real del correo ni la revisión visual en el hosting.
+
 ## Colas y tareas programadas
 
 La configuración incluye colas Laravel de database, verificación de correo, procesamiento de imágenes y facturación. La aplicación registra cada minuto `inventory:expire-reservations` y `electronic-invoices:recover-processing` en `app/Console/Kernel.php`. El scheduler no reemplaza un worker.
