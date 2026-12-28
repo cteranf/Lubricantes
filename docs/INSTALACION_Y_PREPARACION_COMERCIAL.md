@@ -285,6 +285,87 @@ La validación de Hostinger/MariaDB, TLS, cron, workers, SMTP y pasarelas perten
 5. Acordar un conjunto pequeño de flujos permitidos y un mecanismo de escalamiento. No habilitar módulos adicionales durante el piloto sin revisión.
 6. Tras el piloto, registrar defectos y decisiones; abrir ventas generales solo después de cerrar los criterios de salida y repetir la instalación desde un release aprobado.
 
+### Ficha de alcance y operación del piloto
+
+Completar y aprobar esta ficha antes de cotizar o habilitar una instalación para un negocio. Los campos entre corchetes son pendientes; no son valores acordados. Guardar en documentación compartida solo identificadores operativos no sensibles: no anotar contraseñas, tokens, datos completos de clientes ni rutas privadas.
+
+#### Identificación y release
+
+| Campo | Valor acordado |
+| --- | --- |
+| Negocio piloto | [por definir] |
+| Responsable del negocio | [por definir] |
+| Responsable técnico/instalación | Propietario del producto: instalación, configuración y capacitación |
+| Entorno y proveedor de hosting | [por definir] |
+| Dominio de la instalación | [por definir] |
+| SHA/tag aprobado | [por definir; comprobar en la instalación] |
+| SHA-256 del artefacto entregado | [por definir] |
+| PHP web, CLI y workers | [por verificar en el destino] |
+| MySQL/MariaDB y motor de tablas | [por verificar en el destino] |
+| Ventana del piloto y fecha de revisión | 15 días como plazo base; una extensión requiere acuerdo. Fechas por definir. |
+
+#### Alcance funcional
+
+Marcar cada flujo antes de la instalación y anotar el criterio observable de aceptación. Una casilla sin aprobación se considera fuera del piloto.
+
+| Flujo | Incluir | Excluir | Criterio de aceptación del piloto |
+| --- | --- | --- | --- |
+| Catálogo público, búsqueda y ofertas | [ ] | [ ] | [por definir] |
+| Registro de clientes y verificación de correo | [ ] | [ ] | [por definir] |
+| Checkout web y reservas | [ ] | [ ] | [por definir] |
+| Métodos de pago y conciliación | [ ] | [ ] | [por definir] |
+| Preparación, entrega o recojo | [ ] | [ ] | [por definir] |
+| POS, cajas y venta en efectivo | [ ] | [ ] | [por definir] |
+| Catálogo/venta de servicios y órdenes de trabajo | [ ] | [ ] | [por definir] |
+| PDFs comerciales privados | [ ] | [ ] | [por definir] |
+| Facturación electrónica y comunicación externa | [ ] | [ ] | [por definir] |
+| Correo transaccional | [ ] | [ ] | [por definir] |
+
+La selección de facturación electrónica, correo, pagos reales u otros servicios externos necesita una autorización y validación separadas. La generación local de QA, `LOCAL-SIM` y las pruebas con transporte interceptado no autorizan emisión, comunicación fiscal ni correo productivo. No incluir en el piloto capacidades que el código o la guía declaran pendientes.
+
+#### Responsables y atención
+
+| Actividad | Responsable nominal acordado | Sustituto/escalamiento | Evidencia de cierre |
+| --- | --- | --- | --- |
+| Aprobar alcance, acceso y datos del negocio | [por definir] | [por definir] | [por definir] |
+| Preparar release e instalación | Propietario del producto | [por definir] | [por definir] |
+| Configurar el sistema y capacitar a sus usuarios | Propietario del producto | [por definir] | [por definir] |
+| Crear usuarios, roles y asignaciones | Propietario del producto durante la configuración; quién autoriza las cuentas queda por definir | [por definir] | [por definir] |
+| Configurar catálogo, sede, almacén e inventario inicial | Propietario del producto configura con datos y cantidades confirmados por el negocio | [por definir] | [por definir] |
+| Revisar operaciones diarias y conciliación | [por definir] | [por definir] | [por definir] |
+| Revisar respaldos y restauración | [por definir] | [por definir] | [por definir] |
+| Recibir incidentes y decidir pausa/reapertura | [por definir] | [por definir] | [por definir] |
+
+Definir aparte horario, canal, severidades y tiempo objetivo de respuesta. No anunciar disponibilidad, soporte 24/7 ni tiempos de recuperación hasta acordarlos y demostrar que el procedimiento puede cumplirlos.
+
+Los cambios que el cliente solicite durante el piloto pueden generar un costo adicional. Antes de empezar cada cambio, distinguir si es corrección de un defecto del alcance aprobado o una ampliación/cambio solicitado; para lo segundo, definir impacto, precio y autorización por escrito. El monto y quién aprueba cada solicitud todavía están por definir.
+
+#### Métricas y puerta de salida
+
+| Indicador | Fuente y forma de medir | Objetivo acordado | Resultado/evidencia |
+| --- | --- | --- | --- |
+| Instalación y login | Checklist del release, navegador y logs sanitizados | [por definir] | [por completar] |
+| Checkout completado sin duplicados | Conteo de solicitudes/pedidos y revisión de idempotencia | [por definir] | [por completar] |
+| Reservas e inventario conciliados | Reporte de movimientos y saldo por almacén | [por definir] | [por completar] |
+| Pagos conciliados | Registros financieros y procedimiento del método incluido | [por definir] | [por completar] |
+| Incidentes bloqueantes/altos abiertos | Registro de incidentes y severidad acordada | [por definir] | [por completar] |
+| Respaldo restaurable | Ensayo aislado de base y archivos privados del mismo corte | [por definir] | [por completar] |
+| Uso y aceptación del negocio | Método acordado con el negocio | [por definir] | [por completar] |
+
+El piloto termina con una decisión explícita de continuar, corregir o detener. Adjuntar SHA desplegado, fecha, alcance probado, resultados medidos, limitaciones y aceptación del responsable; una prueba local o un reporte histórico no reemplaza esas evidencias del destino.
+
+#### Decisiones que debe cerrar el propietario
+
+- Precio, licencia, forma de cobro, renovaciones y qué se considera una instalación incluida.
+- Límites de usuarios, sedes, almacenes, productos, pedidos y soporte que se ofrecerán.
+- Quién es responsable de los datos, qué datos se importan, cuánto se retienen y cómo se atienden exportación, corrección y eliminación.
+- Quién opera pagos, conciliaciones, reembolsos y cierre de caja; el software no transfiere esas responsabilidades.
+- Canal/horario de soporte, severidades, escalamiento y política de actualizaciones.
+- Si correo, pasarelas o emisión fiscal se ofrecerán en una fase posterior, con validación del proveedor y revisión contable/legal correspondiente.
+- Condiciones de aceptación, suspensión y terminación del piloto y tratamiento de respaldos al finalizar.
+
+No marcar una decisión como aprobada por el solo hecho de que exista un campo configurable o un módulo visible. Registrar quién la aprobó y la evidencia aplicable en el documento operativo acordado, sin incluir secretos en el repositorio.
+
 ## Bloqueos y pendientes conocidos
 
 - El bootstrap y login se comprobaron con una copia temporal y una base sintética local; aún faltan el despliegue en un hosting específico y el procedimiento de recuperación de credenciales de una instalación existente.
