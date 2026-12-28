@@ -6,10 +6,38 @@
                 <router-link to="/" class="focus-ring shrink-0 rounded-lg text-xl font-black tracking-tight text-blue-800 sm:text-2xl" aria-label="LubriStore, inicio">Lubri<span class="text-blue-600">Store</span></router-link>
 
                 <div class="hidden min-w-0 flex-1 items-center justify-center gap-1 xl:flex">
-                    <router-link v-for="item in navigation" :key="item.label" :to="item.to" class="nav-link">{{ item.label }}</router-link>
+                    <router-link v-for="item in primaryNavigation" :key="item.label" :to="item.to" class="nav-link">{{ item.label }}</router-link>
+                    <div ref="secondaryNavigationWrapper" class="relative shrink-0">
+                        <button
+                            ref="secondaryNavigationButton"
+                            type="button"
+                            class="nav-link inline-flex items-center gap-1"
+                            aria-controls="secondary-navigation-menu"
+                            :aria-expanded="secondaryNavigationOpen"
+                            @click="secondaryNavigationOpen = !secondaryNavigationOpen"
+                        >
+                            Más <i class="pi pi-chevron-down text-[0.65rem]" aria-hidden="true"></i>
+                        </button>
+                        <div
+                            id="secondary-navigation-menu"
+                            v-show="secondaryNavigationOpen"
+                            class="absolute right-0 top-full z-50 mt-2 w-52 rounded-xl border border-slate-200 bg-white p-2 shadow-xl"
+                            role="group"
+                            aria-label="Más páginas"
+                        >
+                            <router-link
+                                v-for="item in secondaryNavigation"
+                                :key="item.label"
+                                :to="item.to"
+                                class="block rounded-lg px-3 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-blue-50 hover:text-blue-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-700"
+                                active-class="bg-blue-50 text-blue-800"
+                                @click="closeSecondaryNavigation"
+                            >{{ item.label }}</router-link>
+                        </div>
+                    </div>
                 </div>
 
-                <form class="relative ml-auto hidden w-full max-w-sm xl:block" role="search" @submit.prevent="handleSearch">
+                <form class="relative ml-auto hidden w-full max-w-xs xl:block" role="search" @submit.prevent="handleSearch">
                     <label class="sr-only" for="desktop-product-search">Buscar productos</label>
                     <input id="desktop-product-search" v-model="searchQuery" type="search" placeholder="Buscar productos" class="search-input pr-12">
                     <button type="submit" class="search-button" :disabled="!searchQuery.trim()" aria-label="Buscar productos"><i class="pi pi-search" aria-hidden="true"></i></button>
@@ -107,6 +135,9 @@ const router = useRouter();
 const route = useRoute();
 const searchQuery = ref('');
 const mobileMenuOpen = ref(false);
+const secondaryNavigationOpen = ref(false);
+const secondaryNavigationWrapper = ref(null);
+const secondaryNavigationButton = ref(null);
 const accountMenuOpen = ref(false);
 const accountMenuRef = ref(null);
 const isLoggingOut = ref(false);
@@ -122,13 +153,19 @@ const accountInitials = computed(() => {
 
     return initials.join('') || 'U';
 });
-const navigation = [
-    { label: 'Inicio', to: '/' },
+const primaryNavigation = [
     { label: 'Catálogo', to: '/catalog' },
     { label: 'Servicios', to: '/services' },
+];
+const secondaryNavigation = [
     { label: 'Categorías', to: { path: '/', hash: '#categories' } },
     { label: 'Nosotros', to: '/about' },
     { label: 'Contacto', to: '/contact' },
+];
+const navigation = [
+    { label: 'Inicio', to: '/' },
+    ...primaryNavigation,
+    ...secondaryNavigation,
 ];
 const accountMenuItems = computed(() => [
     { label: 'Mi perfil', icon: 'pi pi-user', to: '/profile' },
@@ -157,8 +194,17 @@ function toggleAccountMenu(event) {
 
 function closeMenus() {
     mobileMenuOpen.value = false;
+    secondaryNavigationOpen.value = false;
     accountMenuRef.value?.hide();
     accountMenuOpen.value = false;
+}
+
+function closeSecondaryNavigation() {
+    secondaryNavigationOpen.value = false;
+}
+
+function handleDocumentPointerDown(event) {
+    if (!secondaryNavigationWrapper.value?.contains(event.target)) closeSecondaryNavigation();
 }
 
 function handleSearch() {
@@ -182,12 +228,25 @@ async function logout() {
 }
 
 function handleEscape(event) {
-    if (event.key === 'Escape') mobileMenuOpen.value = false;
+    if (event.key !== 'Escape') return;
+
+    mobileMenuOpen.value = false;
+
+    if (secondaryNavigationOpen.value) {
+        closeSecondaryNavigation();
+        secondaryNavigationButton.value?.focus();
+    }
 }
 
 watch(() => route.fullPath, closeMenus);
-onMounted(() => document.addEventListener('keydown', handleEscape));
-onBeforeUnmount(() => document.removeEventListener('keydown', handleEscape));
+onMounted(() => {
+    document.addEventListener('keydown', handleEscape);
+    document.addEventListener('pointerdown', handleDocumentPointerDown);
+});
+onBeforeUnmount(() => {
+    document.removeEventListener('keydown', handleEscape);
+    document.removeEventListener('pointerdown', handleDocumentPointerDown);
+});
 </script>
 
 <style scoped>
